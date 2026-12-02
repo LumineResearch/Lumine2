@@ -22,7 +22,12 @@ if (Test-Path -LiteralPath $index -PathType Leaf) {
 } elseif (-not (Get-ChildItem -LiteralPath $checkpoint -Filter '*.safetensors' -File)) {
     throw "No safetensors model weights in $checkpoint"
 }
-$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+$venv = Join-Path $PSScriptRoot '.venv-windows'
+$python = Join-Path $venv 'Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $venv)) {
+    # Earlier native installations used .venv. A Linux venv has no Scripts/python.exe.
+    $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+}
 if (-not (Test-Path -LiteralPath $python)) { throw 'Run server/install.ps1 first.' }
 $previousModelPath = $env:MODEL_PATH
 Push-Location -LiteralPath $PSScriptRoot

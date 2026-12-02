@@ -8,14 +8,14 @@ if (-not [Environment]::Is64BitOperatingSystem -or $env:OS -ne 'Windows_NT') {
 
 $uv = (Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if (-not $uv) { throw 'Install uv (winget install --id astral-sh.uv), reopen PowerShell and rerun this script.' }
-$python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+$venv = Join-Path $PSScriptRoot '.venv-windows'
+$python = Join-Path $venv 'Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) {
-    $venv = Join-Path $PSScriptRoot '.venv'
-    if (Test-Path -LiteralPath $venv) { throw 'server/.venv already exists but is not a Windows environment.' }
+    if (Test-Path -LiteralPath $venv) { throw 'server/.venv-windows already exists but is not a Windows environment.' }
     & $uv venv --python 3.13 $venv
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
-& $python -c "import platform,sys,sysconfig; sys.exit(0 if sys.version_info[:2] == (3,13) and platform.machine() == 'AMD64' and not sysconfig.get_config_var('Py_GIL_DISABLED') else 'Expected standard CPython 3.13 x64 in server/.venv')"
+& $python -c "import platform,sys,sysconfig; sys.exit(0 if sys.version_info[:2] == (3,13) and platform.machine() == 'AMD64' and not sysconfig.get_config_var('Py_GIL_DISABLED') else 'Expected standard CPython 3.13 x64 in server/.venv-windows')"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $uv pip install --python $python --index-url https://download.pytorch.org/whl/cu130 'torch==2.12.0+cu130' 'torchvision==0.27.0+cu130'

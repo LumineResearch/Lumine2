@@ -1,5 +1,5 @@
 <h1 align="center">Server Installation Guide</h1>
-<p align="center">From environment setup to a running service, in five steps.</p>
+<p align="center"><a href="#windows-native">Native Windows (PowerShell)</a> · <a href="#script-install">WSL2 / Linux (Bash)</a></p>
 <p align="center"><strong>English</strong> · <a href="INSTALL.zh-CN.md">简体中文</a></p>
 <p align="center"><a href="../../README.md#quick-start">Quick start</a> · <a href="../README.md">Server</a> · <a href="CONFIGURATION.md">Configuration</a> · <a href="../../client/docs/INSTALL.md">Client installation</a></p>
 
@@ -32,14 +32,15 @@ After model warmup, check the service from a second PowerShell window.
 Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 
-Once `status` is `ok`, continue to [client installation](../../client/docs/INSTALL.md). The remaining sections cover Linux and WSL2.
+Once `status` is `ok`, continue to [client installation](../../client/docs/INSTALL.md).
+
+The same checkout can hold both server environments. New native installs use `server/.venv-windows/`, while WSL2 uses `server/.venv/`. If an earlier native installation already occupies `.venv/`, the PowerShell launcher can still use it. To keep that installation, use a separate checkout of this branch in Ubuntu for WSL2.
 
 <a id="script-install"></a>
 
-<details>
-<summary>Linux / WSL2 script installation</summary>
+## WSL2 / Linux installation
 
-Prepare the GPU environment and checkpoint on Linux or in WSL2, then run from `server/`:
+Prepare Ubuntu and the NVIDIA driver in [step 1](#step-1) and the checkpoint in [step 3](#step-3). From `server/` in your WSL2 Ubuntu terminal or on a Linux host, run the commands below with the Linux path to your checkpoint.
 
 ```bash
 bash install.sh --model-path /path/to/model
@@ -47,8 +48,6 @@ bash start.sh --idle-reset-secs 3600
 ```
 
 `install.sh` installs the environment and `start.sh` starts Server; continue to [step 5](#step-5) to verify it. See [step 2 notes](#installer-notes) for installer options and [step 4 notes](#launch-notes) for checkpoint changes, memory issues and logs. For a manual installation, follow all five steps below.
-
-</details>
 
 <a id="step-1"></a>
 

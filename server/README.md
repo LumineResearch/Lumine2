@@ -7,7 +7,7 @@ Real-time inference and an OpenAI-compatible API for Lumine 2, built on Qwen3.5-
 
 <a id="deployment"></a>
 
-On Windows x64, run Server and the game natively. Follow the three PowerShell steps below. For a Linux host or WSL2, follow the [Linux installation guide](docs/INSTALL.md#script-install).
+On one Windows PC, run Server natively in PowerShell or in Ubuntu under WSL2. Follow the commands for your chosen environment. The game and Client run on Windows and reach either local service at `http://localhost:8000`. The Bash scripts also work on a separate Linux host.
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -25,20 +25,32 @@ On Windows x64, run Server and the game natively. Follow the three PowerShell st
 
 ### 1.1 Install Server
 
-Install the NVIDIA driver and `uv` listed in the [requirements](docs/INSTALL.md#windows-native), then open PowerShell at the repository root.
+**Native Windows** · Install the NVIDIA driver and `uv` listed in the [requirements](docs/INSTALL.md#windows-native), then open PowerShell at the repository root.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+```
+
+**WSL2 / Linux** · Follow the [environment setup](docs/INSTALL.md#step-1), then open the checkout’s `server/` directory in the Ubuntu terminal. Supply the Linux path to your model, or omit `--model-path` to enter it interactively.
+
+```bash
+bash install.sh --model-path ../models/Lumine2-EN
 ```
 
 <a id="step-2"></a>
 
 ### 1.2 Start Server
 
-Set the path to your downloaded checkpoint and keep the terminal open.
+**Native Windows** · Set the path to your downloaded checkpoint and keep the terminal open.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
+```
+
+**WSL2 / Linux** · In `server/`, run the launcher to load the model path saved during installation.
+
+```bash
+bash start.sh --idle-reset-secs 3600
 ```
 
 <details>
@@ -81,6 +93,12 @@ From a second PowerShell window:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+From a second WSL2 or Linux terminal, use:
+
+```bash
+curl --fail http://localhost:8000/health
 ```
 
 **Ready when:** the response contains `"status": "ok"` and `"engine": "sash"`. Follow the [project quick start](../README.md#play) to run Client with Python on Windows and connect to this service.

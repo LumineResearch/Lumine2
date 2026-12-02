@@ -7,7 +7,7 @@
 
 <a id="deployment"></a>
 
-在 Windows x64 上，服务端和游戏可原生运行。使用 PowerShell 完成以下三步。Linux 或 WSL2 用户可按 [Linux 安装说明](docs/INSTALL.zh-CN.md#script-install)部署服务端。
+在同一台 Windows 电脑上，服务端可在 PowerShell 中原生运行，也可在 WSL2 的 Ubuntu 中运行。选择下列对应命令。游戏和客户端都在 Windows 中运行，并通过 `http://localhost:8000` 连接本机服务。独立 Linux 主机使用相同的 Bash 脚本。
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -25,20 +25,32 @@
 
 ### 1.1 安装服务端
 
-先按[环境要求](docs/INSTALL.zh-CN.md#windows-native)准备 NVIDIA 驱动和 `uv`，在项目根目录打开 PowerShell。
+**Windows 原生** · 先按[环境要求](docs/INSTALL.zh-CN.md#windows-native)准备 NVIDIA 驱动和 `uv`，在项目根目录打开 PowerShell。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+```
+
+**WSL2 / Linux** · 按[环境准备步骤](docs/INSTALL.zh-CN.md#step-1)配置驱动和 Ubuntu，在 Ubuntu 中进入项目的 `server/` 目录。传入模型目录的 Linux 路径，或省略 `--model-path` 在安装时填写。
+
+```bash
+bash install.sh --model-path ../models/Lumine2
 ```
 
 <a id="step-2"></a>
 
 ### 1.2 启动服务
 
-指定已下载的完整模型目录，并保持终端运行。
+**Windows 原生** · 指定已下载的完整模型目录，并保持终端运行。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
+```
+
+**WSL2 / Linux** · 在 `server/` 目录运行启动脚本，它会读取安装时保存的模型路径。
+
+```bash
+bash start.sh --idle-reset-secs 3600
 ```
 
 <details>
@@ -81,6 +93,12 @@ bash start.sh --no-reasoning \
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+也可以在 WSL2 或 Linux 的另一个终端执行。
+
+```bash
+curl --fail http://localhost:8000/health
 ```
 
 **完成标志：** 返回 `"status": "ok"` 和 `"engine": "sash"`。接下来按[项目首页](../README.zh-CN.md#play)在 Windows 中用 Python 运行客户端，连接此服务。

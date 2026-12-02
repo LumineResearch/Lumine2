@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Windows x64 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Windows x64 / WSL2 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
       <p align="center"><a href="server/README.zh-CN.md">了解组件</a> · <a href="server/docs/INSTALL.zh-CN.md">安装指南</a> · <a href="server/docs/API.zh-CN.md">API 接口</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,7 +45,8 @@
 
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
-| **服务端**（`server/`） | Windows x64 或 Linux `x86_64` | 3.13 | Windows 需要支持 CUDA 13.0 的 NVIDIA 驱动和计算能力 8.9 及以上的 GPU。默认上下文建议至少 16 GB 显存，同机运行游戏时需预留额外显存。 |
+| **服务端**（`server/`） | Windows x64 原生 | 3.13 | Windows 需要支持 CUDA 13.0 的 NVIDIA 驱动和计算能力 8.9 及以上的 GPU。默认上下文建议至少 16 GB 显存，同机运行游戏时需预留额外显存。 |
+| **服务端**（`server/`） | WSL2（Ubuntu）或 Linux `x86_64` | 3.13 | 原有 Bash 安装流程支持 SM120 / SM90，使用 CUDA Toolkit 13.0 或 13.3。 |
 | **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本机或远程服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
@@ -60,7 +61,7 @@
 
 ## 快速开始
 
-在 Windows x64 上，服务端、客户端和游戏可以在同一台电脑上原生运行，无需安装 WSL。首次使用时按下面的步骤安装，以后只需启动服务端和客户端。
+同一台 Windows 电脑有两种服务端安装方式。选择 [Windows 原生](#windows-native)可直接在 PowerShell 中运行，选择 [WSL2](#wsl2)可在 Ubuntu 中使用原有 Bash 脚本。两种方式共用同一个 Windows 游戏客户端。
 
 <a id="prepare"></a>
 
@@ -73,13 +74,18 @@ git clone --branch feat/windows-native https://github.com/moonrailgun/Lumine2.gi
 cd Lumine2
 ```
 
-- 安装支持 CUDA 13.0 的 NVIDIA Windows 驱动和 `uv`（`winget install --id astral-sh.uv -e`）。安装后重新打开 PowerShell。
+- **Windows 原生** · 安装支持 CUDA 13.0 的 NVIDIA Windows 驱动和 `uv`（`winget install --id astral-sh.uv -e`）。安装后重新打开 PowerShell。
+- **WSL2** · 在 Windows 安装支持 CUDA on WSL 的 NVIDIA 驱动，Linux 工具链由 Ubuntu 中的安装脚本准备。
 - **模型权重：** 从 Hugging Face 下载 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 或 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN)，启动 Server 时传入模型所在目录。Lumine2 是技术报告中的模型，报告中的所有结果均来自它，即使游戏界面为英文通常也用中文思考；Lumine2-EN 训练配方和数据相同，但提高了英文数据比例，搭配英文 system prompt 和英文 HUD 时用英文思考，尚未像 Lumine2 那样经过全面评测，更推荐英语用户使用。两者共用同一套 Server 与 Client。例如使用 Hugging Face CLI（需先安装 `huggingface_hub`）：`hf download LumineResearch/Lumine2 --local-dir ./models/Lumine2`。
 
 <a id="install"></a>
 <a id="server-setup"></a>
 
 ### 2. 安装并启动 Server
+
+<a id="windows-native"></a>
+
+#### Windows 原生
 
 在项目根目录的 PowerShell 中执行以下命令，将 `-ModelPath` 改为实际权重目录。安装脚本会检测本机 GPU 并测试推理算子。
 
@@ -88,16 +94,34 @@ powershell -ExecutionPolicy Bypass -File .\server\install.ps1
 powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
 ```
 
-Linux 部署请参见[服务端安装指南](server/docs/INSTALL.zh-CN.md#script-install)。
+<a id="wsl2"></a>
+
+#### WSL2（Ubuntu）
+
+首次使用 WSL2 时，在管理员 PowerShell 中运行以下命令，按提示重启并完成 Ubuntu 初始化。已有 Ubuntu 的用户可以直接进入下一步。
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+在项目根目录的 PowerShell 运行 `wsl -d Ubuntu-24.04` 进入 Ubuntu。以下命令在 Ubuntu 终端执行，模型目录使用 Linux 路径。安装脚本会保存模型路径，以后直接运行 `bash start.sh --idle-reset-secs 3600` 即可。
+
+```bash
+cd server
+bash install.sh --model-path ../models/Lumine2
+bash start.sh --idle-reset-secs 3600
+```
+
+驱动、存储和独立 Linux 主机的部署细节见[WSL2 / Linux 安装指南](server/docs/INSTALL.zh-CN.md#script-install)。
 
 等待终端出现 **`Uvicorn running on ...:8000`** 后保持此终端运行。
 
 <details>
 <summary>备注：启动参数、运行模式与速度调优</summary>
 
-- **推荐模式：** `start.ps1` 默认启用 **Adaptive Thinking 模式**（`--reasoning`，最多保留 15 轮情节记忆、120 帧近期画面、`--force-thinking-steps 120`），**推荐始终使用该默认配置**；`--no-reasoning`（Instant 纯动作模式，保留最新 135 帧）**仅用于测试**。
+- **推荐模式：** 两种启动脚本均默认启用 **Adaptive Thinking 模式**（`--reasoning`，最多保留 15 轮情节记忆、120 帧近期画面、`--force-thinking-steps 120`），**推荐始终使用该默认配置**；`--no-reasoning`（Instant 纯动作模式，保留最新 135 帧）**仅用于测试**。
 - **速度与能力权衡：** 如需进一步加快推理速度，可适当调小 `--force-thinking-steps` 或 `--action-window-frames` 以缩短上下文窗口，但这会影响模型的长程记忆与游戏能力。
-- **端口与更多参数：** 如需修改端口，添加 `-Port <端口>` 并同步更新客户端的 `MODEL_API_URL`。更多示例见[启动参数与示例](server/docs/CONFIGURATION.zh-CN.md#startup-examples)和[配置附录](server/docs/CONFIGURATION.zh-CN.md)。
+- **端口与更多参数：** 如需修改端口，原生启动时使用 `-Port <端口>`，WSL2 启动时使用 `--port <端口>` 并同步更新客户端的 `MODEL_API_URL`。更多示例见[启动参数与示例](server/docs/CONFIGURATION.zh-CN.md#startup-examples)和[配置附录](server/docs/CONFIGURATION.zh-CN.md)。
 
 </details>
 

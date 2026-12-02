@@ -1,5 +1,5 @@
 <h1 align="center">服务端安装指南</h1>
-<p align="center">从环境准备到服务就绪，按顺序完成以下五步。</p>
+<p align="center"><a href="#windows-native">Windows 原生（PowerShell）</a> · <a href="#script-install">WSL2 / Linux（Bash）</a></p>
 <p align="center"><a href="INSTALL.md">English</a> · <strong>简体中文</strong></p>
 <p align="center"><a href="../../README.zh-CN.md#quick-start">快速开始</a> · <a href="../README.zh-CN.md">服务端首页</a> · <a href="CONFIGURATION.zh-CN.md">配置附录</a> · <a href="../../client/docs/INSTALL.zh-CN.md">客户端安装</a></p>
 
@@ -32,14 +32,15 @@ powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\
 Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 
-返回 `status: ok` 后，按[客户端安装指南](../../client/docs/INSTALL.zh-CN.md)继续。以下章节供选择 Linux 或 WSL2 环境的用户使用。
+返回 `status: ok` 后，按[客户端安装指南](../../client/docs/INSTALL.zh-CN.md)继续。
+
+同一份源码可以保留两套服务端环境。新安装的 Windows 环境位于 `server/.venv-windows/`，WSL2 使用 `server/.venv/`。如果之前的 Windows 原生版本已占用 `.venv/`，仍可用 PowerShell 启动它，并在 Ubuntu 的独立项目目录中安装 WSL2 版本。
 
 <a id="script-install"></a>
 
-<details>
-<summary>Linux / WSL2 脚本安装</summary>
+## WSL2 / Linux 安装
 
-在 Linux 主机或 WSL2 中准备好 NVIDIA 驱动与完整模型，在 `server/` 目录执行：
+按[第 1 步](#step-1)准备好 Ubuntu 和 NVIDIA 驱动，按[第 3 步](#step-3)下载权重。在 WSL2 的 Ubuntu 终端或独立 Linux 主机上进入 `server/` 目录，使用模型所在目录的 Linux 路径运行：
 
 ```bash
 bash install.sh --model-path /path/to/model
@@ -47,8 +48,6 @@ bash start.sh --idle-reset-secs 3600
 ```
 
 `install.sh` 安装环境，`start.sh` 启动服务；随后按[第 5 步](#step-5)检查即可。安装选项见[第 2 步备注](#installer-notes)，换模型、显存不足与日志见[第 4 步备注](#launch-notes)。需要手动安装时，再按以下五步操作。
-
-</details>
 
 <a id="step-1"></a>
 

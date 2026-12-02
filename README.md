@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Windows x64 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Windows x64 / WSL2 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
       <p align="center"><a href="server/README.md">Overview</a> · <a href="server/docs/INSTALL.md">Installation</a> · <a href="server/docs/API.md">API</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,7 +45,8 @@
 
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
-| **Server** (`server/`) | Windows x64 or Linux `x86_64` | 3.13 | Windows requires an NVIDIA GPU with compute capability 8.9 or later and a CUDA 13.0-capable driver. Allow at least 16 GB VRAM for the default context, plus headroom for a local game. |
+| **Server** (`server/`) | Native Windows x64 | 3.13 | Windows requires an NVIDIA GPU with compute capability 8.9 or later and a CUDA 13.0-capable driver. Allow at least 16 GB VRAM for the default context, plus headroom for a local game. |
+| **Server** (`server/`) | WSL2 (Ubuntu) or Linux `x86_64` | 3.13 | The Bash installer supports SM120 / SM90 with CUDA Toolkit 13.0 or 13.3. |
 | **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (local or remote). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
@@ -60,7 +61,7 @@
 
 ## Quick Start
 
-Server, Client and the game can run natively on the same Windows x64 PC without WSL. Install once, then launch Server and Client for each session.
+Run the local server in PowerShell with [native Windows](#windows-native) or in Ubuntu with [WSL2](#wsl2). Both work with the same Windows game client.
 
 <a id="prepare"></a>
 
@@ -73,13 +74,18 @@ git clone --branch feat/windows-native https://github.com/moonrailgun/Lumine2.gi
 cd Lumine2
 ```
 
-- Install a CUDA 13.0-capable NVIDIA Windows driver and `uv` (`winget install --id astral-sh.uv -e`). Reopen PowerShell after installation.
+- **Native Windows** · Install a CUDA 13.0-capable NVIDIA Windows driver and `uv` (`winget install --id astral-sh.uv -e`). Reopen PowerShell after installation.
+- **WSL2** · Install an NVIDIA Windows driver with CUDA on WSL support. The Ubuntu installer prepares the Linux toolchain.
 - **Model weights:** Download [Lumine2](https://huggingface.co/LumineResearch/Lumine2) or [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) from Hugging Face and pass its directory when starting Server. Lumine2 is the model in the technical report (all reported results come from it) and usually thinks in Chinese, even in games with an English UI. Lumine2-EN uses the same recipe and data with a higher share of English: with an English system prompt and English HUD, it thinks in English. It has not been as thoroughly evaluated as Lumine2 and is recommended for English-speaking users. Both share the same Server and Client. For example, with the Hugging Face CLI (requires `huggingface_hub`): `hf download LumineResearch/Lumine2-EN --local-dir ./models/Lumine2-EN`.
 
 <a id="install"></a>
 <a id="server-setup"></a>
 
 ### 2. Install and Start Server
+
+<a id="windows-native"></a>
+
+#### Native Windows
 
 Run these commands in PowerShell from the repository root. Set `-ModelPath` to your checkpoint directory. The installer detects the active GPU and tests the inference kernels.
 
@@ -88,16 +94,34 @@ powershell -ExecutionPolicy Bypass -File .\server\install.ps1
 powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
 ```
 
-For Linux deployment, see [the server installation guide](server/docs/INSTALL.md#script-install).
+<a id="wsl2"></a>
+
+#### WSL2 (Ubuntu)
+
+For a new WSL2 setup, run this command in an administrator PowerShell, restart if prompted and finish initializing Ubuntu. If Ubuntu is already installed, continue below.
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+From PowerShell at the repository root, run `wsl -d Ubuntu-24.04` to open Ubuntu. Run the commands below in Ubuntu, using the Linux path to your checkpoint. The installer saves the path for later launches.
+
+```bash
+cd server
+bash install.sh --model-path ../models/Lumine2-EN
+bash start.sh --idle-reset-secs 3600
+```
+
+For drivers, storage and deployment on a separate Linux host, see the [WSL2 / Linux installation guide](server/docs/INSTALL.md#script-install).
 
 Wait until you see **`Uvicorn running on ...:8000`** and keep this terminal open.
 
 <details>
 <summary>Notes: startup parameters, modes, and speed tuning</summary>
 
-- **Recommended mode:** `start.ps1` defaults to **Adaptive Thinking** mode (`--reasoning`, up to 15 episodic thoughts, 120 recent frames, `--force-thinking-steps 120`), which is **recommended for gameplay**. `--no-reasoning` (**Instant** action-only mode, 135 recent frames) is intended **for testing only**.
+- **Recommended mode:** Both launchers default to **Adaptive Thinking** mode (`--reasoning`, up to 15 episodic thoughts, 120 recent frames, `--force-thinking-steps 120`), which is **recommended for gameplay**. `--no-reasoning` (**Instant** action-only mode, 135 recent frames) is intended **for testing only**.
 - **Speed vs. capability trade-off:** To further speed up inference, you can lower `--force-thinking-steps` or `--action-window-frames` to keep the active context shorter, though this will trade off long-horizon memory and gameplay capability.
-- **Port & more options:** To use a different port, pass `-Port <PORT>` and update `MODEL_API_URL` on the client to match. See [startup parameters and examples](server/docs/CONFIGURATION.md#startup-examples) and the [configuration appendix](server/docs/CONFIGURATION.md).
+- **Port & more options:** To use a different port, use `-Port <PORT>` in PowerShell or `--port <PORT>` in WSL2 and update `MODEL_API_URL` on the client to match. See [startup parameters and examples](server/docs/CONFIGURATION.md#startup-examples) and the [configuration appendix](server/docs/CONFIGURATION.md).
 
 </details>
 

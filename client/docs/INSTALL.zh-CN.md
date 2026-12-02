@@ -13,7 +13,7 @@
   </tr>
 </table>
 
-> 在 Windows 的 `client/` 目录执行以下命令。客户端需要 Python 3.10+，同机部署时先按[Windows 服务端指南](../../server/docs/INSTALL.zh-CN.md#windows-native)启动模型。
+> 客户端在 Windows 的 `client/` 目录运行，需要 Python 3.10+。同机部署可选择 [Windows 原生服务端](../../server/docs/INSTALL.zh-CN.md#windows-native)或 [WSL2 服务端](../../server/docs/INSTALL.zh-CN.md#script-install)。两者使用相同的客户端配置。
 
 <a id="step-1"></a>
 
@@ -72,6 +72,16 @@ Invoke-RestMethod "$env:MODEL_BASE_URL/health"
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2 -ServerArgs --no-reasoning
+```
+
+使用 WSL2 时，在 Ubuntu 终端进入 `server/`，选择一种模式启动：
+
+```bash
+# Reasoning
+bash start.sh --reasoning --reasoning-history-rounds 15 --idle-reset-secs 3600
+
+# Instant
+bash start.sh --no-reasoning --action-window-frames 135 --idle-reset-secs 3600
 ```
 
 </details>
