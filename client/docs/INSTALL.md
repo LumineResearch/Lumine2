@@ -13,7 +13,7 @@
   </tr>
 </table>
 
-> Run these commands from `client/` on Windows with Python 3.10+. By default, start Server in WSL2 on this same PC using the [server guide](../../server/docs/INSTALL.md); run the game and Client on Windows.
+> Run these commands from `client/` on Windows with Python 3.10+. By default, start Server in WSL2 on this same PC using the [server guide](../../server/docs/INSTALL.md); run the game and Client on Windows. For a Linux desktop, see [Linux (experimental)](#linux).
 
 <a id="step-1"></a>
 
@@ -153,6 +153,86 @@ Each step writes a JSONL record, by default under `execution_data/`. Server conf
 
 </details>
 
+<a id="linux"></a>
+
+## Linux (experimental)
+
+The client also runs on Linux desktops such as CachyOS and Bazzite, for games started through Proton/Wine or natively. Steps 2–5 above apply unchanged; installation and the points below differ. The Linux backend is new: please report what works and what does not on your system.
+
+**Requirements:** a regular desktop session (KDE Plasma, GNOME and others, Wayland or X11) · GStreamer · write access to `/dev/uinput` · Python 3.10+. Steam Gaming Mode (the gamescope session) is not supported; use Desktop Mode.
+
+### Install
+
+```bash
+cd client
+bash install.sh
+```
+
+The installer prepares `client/.venv` like `install.ps1`, then checks screen capture and input access and prints what is missing. It does not change system packages or permissions.
+
+> **Completion check**
+>
+> `Client installation complete` appears without desktop warnings.
+
+<details>
+<summary>Notes: GStreamer packages and input permission</summary>
+
+Screen capture runs `gst-launch-1.0` with the base and good plugins; a Wayland session also needs the PipeWire plugin (`pipewiresrc`) and an `xdg-desktop-portal` backend with screen sharing, which KDE Plasma and GNOME include.
+
+| Distribution | Install if reported missing |
+|---|---|
+| CachyOS / Arch | `sudo pacman -S --needed gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire` |
+| Bazzite / Fedora Atomic | `rpm-ostree install gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer`, then reboot |
+| Fedora | `sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer` |
+| Debian / Ubuntu | `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire` |
+
+Keyboard and mouse input goes through a virtual device named `Lumine2 virtual input`, created with `/dev/uinput`. Systems with Steam's udev rules usually grant the logged-in user access already. Otherwise add a rule:
+
+```bash
+echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-lumine2-uinput.rules
+sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
+```
+
+This lets every program of the logged-in user create input devices, which is one more reason to follow the [host safety advice](../../README.md#safety--responsible-use).
+
+</details>
+
+### Run
+
+Open the game, enter a playable scene, then run from `client/`:
+
+```bash
+export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
+./.venv/bin/python run.py \
+  --process-name "Cyberpunk2077.exe" \
+  --game "cyberpunk_2077_en" \
+  --instruction "Progress through the main storyline" \
+  --start-delay 5 \
+  --max-steps 0 \
+  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+```
+
+For a Proton/Wine game, `--process-name` is the same Windows executable name as on Windows; for a native game it is the name of its binary.
+
+### Differences from Windows
+
+| Topic | Linux behavior |
+|---|---|
+| Screen capture | **Wayland:** before the countdown, the desktop asks which monitor to share; select the one showing the game. The choice is remembered in `~/.local/state/lumine2-client/`, and `--monitor-index` has no effect. **X11:** the X server is captured directly and `--monitor-index` selects the monitor, primary first. |
+| Focus | Focus is tracked for X11 and XWayland windows, which covers Proton/Wine games by default. A native Wayland window, including a nested gamescope, cannot be tracked: the client then refuses to start, because input would keep going to whichever window is in front. Set `LUMINE_ALLOW_UNTRACKED_FOCUS=1` to run anyway under supervision. |
+| Stopping | **Ctrl+C** in the client terminal always works. **Ctrl+F12** works while an X11/XWayland window such as the game has focus. It works in every window if your user may read keyboard devices (the `input` group); startup prints which case applies. |
+| Recommended settings | 1080p and 100% display scaling, as on Windows. Instead of disabling "Enhance pointer precision", set the pointer acceleration profile to **flat** with default speed. The virtual mouse appears in the desktop's mouse settings as `Lumine2 virtual input` while the client is running. |
+
+<details>
+<summary>Notes: process names, the stop hotkey and known limits</summary>
+
+- **Process names:** the kernel shortens process names to 15 characters, so `ps` shows `Cyberpunk2077.e`; keep the full executable name in `config.json`. If the game window is not found (for example with Flatpak Steam, whose games run in their own process namespace), remove `process_name` for that game from `config.json` and switch to the game during the countdown.
+- **Ctrl+F12 everywhere:** `sudo usermod -aG input "$USER"`, then log in again. On Fedora Atomic systems such as Bazzite, first run `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`. Members of this group can read all keyboard input, so decide whether that fits your machine.
+- **Display scaling:** with scaling other than 100%, the captured monitor is resized to its logical size before the usual resize to 1280×720.
+- **Screen sharing:** stopping the share from the desktop's indicator ends capture, and the client exits with a capture error.
+
+</details>
+
 ## If a Step Fails
 
 | Step | Problem | What to check |
@@ -161,3 +241,4 @@ Each step writes a JSONL record, by default under `execution_data/`. Server conf
 | [02](#step-2) | Connection failure | Confirm Server is running and the address and port match; see [connection troubleshooting](CONFIGURATION.md#connection) |
 | [04](#step-4) | Game is not focused | Check `process_name` or switch to the game manually during the countdown |
 | [05](#step-5) | Run logs not found | Check the log path printed at startup; logs and server settings default to `execution_data/` |
+| [Linux](#linux) | Capture or input does not start | Rerun `install.sh` and resolve its desktop warnings; the error names the missing GStreamer part or the `/dev/uinput` permission |

@@ -1,0 +1,181 @@
+"""Linux desktop backend: capture, window focus and key state.
+
+Wayland has no way to ask which window has focus, so focus is tracked through
+X11: directly in an X11 session, and through XWayland, which hosts Proton/Wine
+games, in a Wayland session.
+"""
+
+import glob
+import os
+from pathlib import Path
+import re
+import threading
+
+from lumine2_client.env import linux_capture, linux_input, linux_x11
+
+# The screen-sharing dialog and the new input device have to be settled before
+# the start countdown, not while the operator switches to the game.
+CAPTURE_BEFORE_COUNTDOWN = True
+ALLOW_UNTRACKED_FOCUS = "LUMINE_ALLOW_UNTRACKED_FOCUS"
+
+_display = None
+_display_opened = False
+_display_lock = threading.Lock()
+
+
+def _x11():
+    global _display, _display_opened
+    with _display_lock:
+        if not _display_opened:
+            _display, _display_opened = linux_x11.open_display(), True
+        return _display
+
+
+def open_input():
+    linux_input.open_device()
+
+
+def close_input():
+    linux_input.close_device()
+
+
+def start_capture(monitor_index, **callbacks):
+    return linux_capture.start_capture(monitor_index, **callbacks)
+
+
+def foreground_window():
+    display = _x11()
+    return display.active_window() if display is not None else None
+
+
+def foreground_game_window():
+    """Adopt the focused window as the game; return (window, pid)."""
+    display = _x11()
+    window = display.active_window() if display is not None else None
+    if window:
+        return window, display.window_pid(window)
+    if os.environ.get(ALLOW_UNTRACKED_FOCUS) == "1":
+        print("WARNING: focus tracking is off. Input is NOT paused when another window comes "
+              "to the front; keep the game focused and stay ready to stop.", flush=True)
+        return None, None
+    raise RuntimeError(
+        "The focused window is not an X11/XWayland window, so its focus cannot be tracked. "
+        "Switch to the game during the countdown. A native Wayland window (including a nested "
+        "gamescope) cannot be tracked at all, and input would keep going to whatever window is "
+        "in front: run the game through XWayland (the Proton default), or set "
+        f"{ALLOW_UNTRACKED_FOCUS}=1 to continue without focus tracking under supervision.")
+
+
+def window_exists(window):
+    display = _x11()
+    return display is not None and display.window_exists(window)
+
+
+def window_title(window):
+    display = _x11()
+    return display.window_title(window) if display is not None and window else ""
+
+
+def activate_window(window):
+    """Request focus as a pager would; the caller polls for the outcome."""
+    display = _x11()
+    if display is not None:
+        display.activate(window)
+    return None
+
+
+def find_game_windows(process_name):
+    """Return (pid, window) for the X11 windows of processes with this name."""
+    import psutil
+
+    display = _x11()
+    if display is None:
+        raise RuntimeError(
+            "Finding the game window by process name needs X11 or XWayland, but no X server "
+            "is reachable (DISPLAY). Remove process_name for this game from config.json to "
+            "focus it manually.")
+    wanted = process_name.casefold()
+    pids = set()
+    for process in psutil.process_iter(["name", "cmdline"]):
+        try:
+            if process_matches(process.info["name"], process.info["cmdline"], wanted):
+                pids.add(process.pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    windows = []
+    for window in display.client_windows():
+        pid = display.window_pid(window)
+        if pid in pids:
+            windows.append((pid, window))
+    if not windows:
+        found = (f"Process {process_name!r} is running, but owns no X11/XWayland window; a native "
+                 "Wayland window or another process namespace (Flatpak Steam) cannot be matched"
+                 if pids else
+                 f"No running process is named {process_name!r}; a Proton/Wine game keeps its "
+                 "Windows executable name")
+        print(f"{found}. To focus the game manually instead, remove process_name for this game "
+              "from config.json.", flush=True)
+    return windows
+
+
+def process_matches(name, cmdline, wanted):
+    """Match a case-folded executable name, including Wine/Proton processes.
+
+    The kernel cuts process names to 15 characters ("Cyberpunk2077.e"), and
+    Wine's command line starts with a Windows path (Z:\\games\\Cyberpunk2077.exe).
+    """
+    name = (name or "").casefold()
+    if name == wanted or (len(name) == 15 and wanted.startswith(name)):
+        return True
+    return bool(cmdline) and re.split(r"[\\/]", cmdline[0])[-1].casefold() == wanted
+
+
+def capslock_on():
+    """Caps Lock as shown by any keyboard LED; an unknown state reads as off."""
+    for path in glob.glob("/sys/class/leds/*::capslock/brightness"):
+        try:
+            if int(Path(path).read_text().strip() or 0):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def stop_chord_reader():
+    """Return (pressed, close) for Ctrl+F12.
+
+    Keyboards are read directly where the user may (the 'input' group), which
+    works in every window. The X server's key state covers X11 sessions and,
+    under Wayland, the time an XWayland window such as a Proton game has focus.
+    """
+    keyboards = linux_input.open_keyboards()
+    display = linux_x11.open_display()  # a connection of its own for the watcher thread
+    if keyboards:
+        print(f"Ctrl+F12 is read from {len(keyboards)} keyboard device(s) and works in "
+              "every window.", flush=True)
+    elif display is not None:
+        print("Ctrl+F12 works while an X11/XWayland window (such as a Proton game) has focus; "
+              "elsewhere, press Ctrl+C in this terminal.", flush=True)
+    else:
+        print("WARNING: Ctrl+F12 is unavailable (no readable keyboard device and no X server). "
+              "Stop with Ctrl+C in this terminal.", flush=True)
+
+    def pressed():
+        nonlocal display
+        if keyboards and linux_input.stop_chord_pressed(keyboards):
+            return True
+        if display is not None:
+            try:
+                return display.stop_chord_pressed()
+            except RuntimeError:  # the X server went away
+                display.close()
+                display = None
+        return False
+
+    def close():
+        while keyboards:
+            os.close(keyboards.pop())
+        if display is not None:
+            display.close()
+
+    return pressed, close

@@ -1,7 +1,8 @@
-"""PowerShell installer tests using native-command shims on macOS/Linux.
+"""Installer tests using native-command shims on macOS/Linux.
 
 Run with PWSH=/path/to/pwsh python -m unittest discover -s client/tests -p test_install_script.py.
-These do not substitute for a Windows + GPU end-to-end test.
+The PowerShell tests need pwsh; the install.sh tests need bash on Linux.
+These do not substitute for a Windows + GPU or Linux desktop end-to-end test.
 """
 import json
 import os
@@ -106,6 +107,98 @@ target.chmod(0o755)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.python.exists())
         self.assertEqual(self.calls()[-1]['args'], ['-m', 'lumine2_client', '--help'])
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('bash'), 'Requires bash on Linux')
+class BashInstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "Lumine space's ünïcode"
+        self.client = self.root / 'client'
+        self.client.mkdir(parents=True)
+        shutil.copy2(ROOT / 'client/install.sh', self.client / 'install.sh')
+        self.log = self.root / 'calls.jsonl'
+        self.template = f'#!{sys.executable}\n' + '''import json, os, sys
+with open(os.environ['CALL_LOG'], 'a') as f:
+    f.write(json.dumps({'args': sys.argv[1:],
+                        'storage': {key: os.getenv(key) for key in ('UV_PYTHON_INSTALL_DIR',
+                            'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR')}}) + '\\n')
+if os.getenv('FAIL_NATIVE'):
+    sys.exit(19)
+'''
+        self.python = self.client / '.venv/bin/python'
+        self.python.parent.mkdir(parents=True)
+        self.python.write_text(self.template)
+        self.python.chmod(0o755)
+        self.tools = self.root / 'tools'
+        self.tools.mkdir()
+        self.env = {**os.environ, 'CALL_LOG': str(self.log),
+                    'PATH': f'{self.tools}:{os.environ["PATH"]}'}
+
+    def tool(self, name, body):
+        path = self.tools / name
+        path.write_text(f'#!{sys.executable}\n{body}')
+        path.chmod(0o755)
+
+    def run_sh(self, *arguments, **extra):
+        return subprocess.run(['bash', str(self.client / 'install.sh'), *arguments],
+                              cwd=self.root, env={**self.env, **extra},
+                              capture_output=True, text=True, timeout=20)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_installer_runs_dependency_install_and_help(self):
+        result = self.run_sh()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = [call['args'] for call in self.calls()]
+        self.assertIn(['-m', 'pip', 'install', '-e', str(self.client)], arguments)
+        self.assertEqual(arguments[-1], ['-m', 'lumine2_client', '--help'])
+        for value in self.calls()[-1]['storage'].values():
+            self.assertTrue(Path(value).is_relative_to(self.client / '.install-cache'))
+        self.assertIn('Client installation complete', result.stdout)
+
+    def test_installer_stops_on_native_failure(self):
+        result = self.run_sh(FAIL_NATIVE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn('Client installation complete', result.stdout)
+        self.assertIn('Installation failed', result.stderr)
+
+    def test_first_install_creates_its_own_environment_with_uv(self):
+        shutil.rmtree(self.client / '.venv')
+        template = self.root / 'python-shim'
+        template.write_text(self.template)
+        self.tool('uv', '''import os, sys
+from pathlib import Path
+assert sys.argv[1:5] == ['venv', '--python', '3.13', '--seed'], sys.argv
+target = Path(sys.argv[5]) / 'bin/python'
+target.parent.mkdir(parents=True)
+target.write_text(Path(os.environ['PYTHON_TEMPLATE']).read_text())
+target.chmod(0o755)
+''')
+        result = self.run_sh(PYTHON_TEMPLATE=str(template))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.python.exists())
+        self.assertEqual(self.calls()[-1]['args'], ['-m', 'lumine2_client', '--help'])
+
+    def test_missing_capture_plugin_is_a_warning_not_a_failure(self):
+        self.tool('gst-launch-1.0', '')
+        self.tool('gst-inspect-1.0', "import sys\nsys.exit(sys.argv[-1] == 'pipewiresrc')\n")
+        result = self.run_sh(WAYLAND_DISPLAY='wayland-0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("GStreamer element 'pipewiresrc' is missing", result.stdout)
+        self.assertNotIn("'videoconvert' is missing", result.stdout)
+        self.assertIn('desktop warning(s)', result.stdout)
+        # An X11 session needs ximagesrc instead, which this shim provides.
+        result = self.run_sh(WAYLAND_DISPLAY='', XDG_SESSION_TYPE='x11')
+        self.assertNotIn('GStreamer element', result.stdout)
+
+    def test_unknown_option_is_rejected_before_any_work(self):
+        result = self.run_sh('--bogus')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == '__main__':

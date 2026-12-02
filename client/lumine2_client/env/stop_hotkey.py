@@ -1,8 +1,9 @@
 """Ctrl+F12 stop hotkey and the stop event shared by every worker."""
 
-import ctypes
 import queue
 import threading
+
+from lumine2_client.env import platform_modules
 
 
 class StopController:
@@ -10,13 +11,15 @@ class StopController:
         self.event = threading.Event()
         self.closed = threading.Event()
         self.thread = None
+        self._close_chord_reader = None
 
     def __enter__(self):
-        get_key_state = ctypes.windll.user32.GetAsyncKeyState
+        desktop, _ = platform_modules()
+        chord_pressed, self._close_chord_reader = desktop.stop_chord_reader()
 
         def watch():
             while not self.closed.wait(0.01):
-                if get_key_state(0x11) & 0x8000 and get_key_state(0x7B) & 0x8000:
+                if chord_pressed():
                     self.event.set()
                     return
 
@@ -59,3 +62,6 @@ class StopController:
         self.closed.set()
         if self.thread:
             self.thread.join(timeout=1)
+        if self._close_chord_reader and not (self.thread and self.thread.is_alive()):
+            self._close_chord_reader()
+            self._close_chord_reader = None
