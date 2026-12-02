@@ -7,7 +7,41 @@
 
 <a id="deployment"></a>
 
-在同一台 Windows 电脑上，服务端可在 PowerShell 中原生运行，也可在 WSL2 的 Ubuntu 中运行。选择下列对应命令。游戏和客户端都在 Windows 中运行，并通过 `http://localhost:8000` 连接本机服务。独立 Linux 主机使用相同的 Bash 脚本。
+**Windows 原生安装**
+
+在 Windows x64 的 PowerShell 中运行 `server/install.ps1` 和 `server/start.ps1`。安装程序使用 Windows 版 PyTorch、Triton 和 FlashAttention 2，在 `server/.venv-windows/` 下准备服务端环境。具体命令见[Windows 原生安装指南](docs/INSTALL.zh-CN.md#windows-native)。
+
+**Linux / WSL2 安装（Bash）**
+
+**运行环境：** Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3 · NVIDIA RTX 5090（SM120）/ H100（SM90），其他型号不保证可用。
+
+<details>
+<summary>部署说明：同机 WSL2 与独立 Linux 服务器</summary>
+
+### 为什么 Server 使用 Linux 环境？
+
+Server 的推理加速依赖 PyTorch / CUDA、FlashAttention、Triton 和自定义 CUDA 扩展，当前安装流程面向 Linux。这些组件的支持情况决定了环境选择：[Triton 官方支持平台](https://github.com/triton-lang/triton#compatibility)列出 Linux；[FlashAttention 安装说明](https://github.com/Dao-AILab/flash-attention#installation-and-features)也以 Linux 为要求，并注明 Windows 编译仍需更多测试。因此，我们推荐在 Linux 环境中安装 Server，以使用项目的优化内核；原生 Windows 服务端尚未验证。
+
+### 同一台 Windows 电脑：推荐 WSL2
+
+以 **RTX 5090 Windows 笔记本或台式机**为例，游戏和 Client 直接在 Windows 中运行，Server 在 WSL2 中运行。[WSL2（适用于 Linux 的 Windows 子系统）](https://learn.microsoft.com/en-us/windows/wsl/about)通过轻量虚拟机运行真正的 Linux 内核，安装 Ubuntu 等发行版后，就能在这台 Windows 电脑上打开 Linux 终端，无需额外的 Linux 电脑或双系统切换。
+
+Server 通过 [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) 使用本机 NVIDIA GPU：显卡驱动安装在 Windows，Linux 版 CUDA Toolkit 与服务端 Python 环境安装在 WSL2。Windows 侧的 Client 使用自己的 Python 环境，通过 `http://localhost:8000` 连接 Server。
+
+推荐 WSL2 是为了兼容 Linux 推理依赖并使用 GPU 优化内核；实际性能仍取决于 GPU、可用显存和游戏负载。同机运行时，游戏与模型共享 GPU 资源，需按[环境与显存说明](docs/INSTALL.zh-CN.md#step-1)配置上下文容量。
+
+### Windows 客户端 + Linux 服务器：无需 WSL2
+
+如果已有独立的 Linux GPU 主机，直接在该主机安装和运行 Server，Windows 电脑只运行游戏和 Client，并通过服务器地址连接。**两端都不需要为这套部署安装 WSL2**，服务端安装指南中的 Linux 命令直接在服务器终端执行。
+
+| 部署方式 | Server 运行位置 | Client 连接地址 |
+|---|---|---|
+| 同机 · Windows 笔记本或台式机 | 本机 WSL2 的 Linux 环境 | `http://localhost:8000` |
+| 分机 · Windows + Linux GPU 主机 | Linux 服务器，无需 WSL2 | `http://<服务器地址>:8000` |
+
+具体安装步骤见[服务端安装指南](docs/INSTALL.zh-CN.md)。
+
+</details>
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -25,36 +59,30 @@
 
 ### 1.1 安装服务端
 
-**Windows 原生** · 先按[环境要求](docs/INSTALL.zh-CN.md#windows-native)准备 NVIDIA 驱动和 `uv`，在项目根目录打开 PowerShell。
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\server\install.ps1
-```
-
-**WSL2 / Linux** · 按[环境准备步骤](docs/INSTALL.zh-CN.md#step-1)配置驱动和 Ubuntu，在 Ubuntu 中进入项目的 `server/` 目录。传入模型目录的 Linux 路径，或省略 `--model-path` 在安装时填写。
+在本机 **WSL2 的 Ubuntu 终端**进入项目的 `server/` 目录后执行：
 
 ```bash
-bash install.sh --model-path ../models/Lumine2
+bash install.sh --model-path /path/to/model
 ```
+
+将模型路径替换为实际目录；省略 `--model-path` 可交互填写。[模型下载入口](docs/INSTALL.zh-CN.md#step-3)仍待补充。脚本依次完成 **检查 GPU 与编译工具 → 准备 CUDA Toolkit → 安装 Python 与服务端依赖 → 验证并保存**，各阶段均有中英文提示。
+
+看到 `Server installation complete` 后，进入下一步。
 
 <a id="step-2"></a>
 
 ### 1.2 启动服务
 
-**Windows 原生** · 指定已下载的完整模型目录，并保持终端运行。
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
-```
-
-**WSL2 / Linux** · 在 `server/` 目录运行启动脚本，它会读取安装时保存的模型路径。
+在同一个终端执行，模型路径会从安装时保存的设置中读取：
 
 ```bash
 bash start.sh --idle-reset-secs 3600
 ```
 
+等待出现 `Uvicorn running on ...:8000`，保持这个终端运行。
+
 <details>
-<summary>Linux 启动参数示例：采样、Reasoning 与 Instant 模式</summary>
+<summary>备注：采样参数、Reasoning 与 Instant 模式</summary>
 
 采样、模式与窗口均可通过启动参数设置。以下使用默认值，无需调整的参数可以省略；修改后重启服务。命令行参数优先于同名环境变量。
 
@@ -89,13 +117,7 @@ bash start.sh --no-reasoning \
 
 ### 1.3 检查服务
 
-在第二个 PowerShell 窗口执行：
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/health
-```
-
-也可以在 WSL2 或 Linux 的另一个终端执行。
+另开一个 WSL2 终端执行：
 
 ```bash
 curl --fail http://localhost:8000/health
@@ -103,7 +125,7 @@ curl --fail http://localhost:8000/health
 
 **完成标志：** 返回 `"status": "ok"` 和 `"engine": "sash"`。接下来按[项目首页](../README.zh-CN.md#play)在 Windows 中用 Python 运行客户端，连接此服务。
 
-以后从 **1.2** 开始启动服务，再运行客户端。按 **Ctrl+C** 停止服务。环境准备、目录与存储设置和手动安装见[安装指南](docs/INSTALL.zh-CN.md)。
+以后从 **1.2** 开始启动服务，再运行客户端。按 **Ctrl+C** 停止服务。独立 Linux 主机使用同一安装脚本，目录改为主机上的实际路径；环境准备、目录与存储设置和手动安装见[安装指南](docs/INSTALL.zh-CN.md)。
 
 <a id="architecture"></a>
 

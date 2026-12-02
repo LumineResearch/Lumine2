@@ -13,7 +13,9 @@
   </tr>
 </table>
 
-> Run Client from `client/` on Windows with Python 3.10+. For a local server, choose [native Windows](../../server/docs/INSTALL.md#windows-native) or [WSL2](../../server/docs/INSTALL.md#script-install). Both use the same client settings.
+> Run these commands from `client/` on Windows with Python 3.10+. By default, start Server in WSL2 on this same PC using the [server guide](../../server/docs/INSTALL.md); run the game and Client on Windows.
+
+The [native Windows server](../../server/docs/INSTALL.md#windows-native) uses the same client configuration. Connect to `http://127.0.0.1:8000` for either local setup.
 
 <a id="step-1"></a>
 
@@ -68,21 +70,17 @@ For a separate host, change the server address. See [configuration A](CONFIGURAT
 <details>
 <summary>Notes: server modes and idle timeout</summary>
 
-From the repository root, start Server in PowerShell. The launcher defaults to Reasoning mode and a 3600-second idle timeout. Pass `--no-reasoning` for Instant mode.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN -ServerArgs --no-reasoning
-```
-
-For WSL2, open `server/` in the Ubuntu terminal and start one of the two modes:
+In local WSL2, complete [server installation](../../server/docs/INSTALL.md), set `MODEL_PATH`, and enter `server/`. The launcher listens on port 8000 by default. Choose one mode:
 
 ```bash
-# Reasoning
+# Reasoning mode: defaults to --action-window-frames 120 --force-thinking-steps 120
 bash start.sh --reasoning --reasoning-history-rounds 15 --idle-reset-secs 3600
 
-# Instant
+# Instant mode
 bash start.sh --no-reasoning --action-window-frames 135 --idle-reset-secs 3600
 ```
+
+The server's default idle timeout is 10 seconds. Switching away from the game can exceed it and clear history, so 3600 seconds is recommended for evaluation sessions.
 
 </details>
 

@@ -490,6 +490,8 @@ Request output limits, image-echo permissions, CPU threads and startup warmup. H
 
 KV cache precision, attention backends and architecture-specific kernel switches.
 
+Native Windows defaults to FlashAttention 2. The GPU-specific defaults for ATTENTION_BACKEND below apply to Linux and WSL2.
+
 ### Common Settings
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
@@ -512,7 +514,7 @@ KV cache precision, attention backends and architecture-specific kernel switches
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention defaults to fa2 on Windows. On Linux, Hopper SM90 defaults to fa3 and other GPUs use fa2.</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.</td>
     </tr>
   </tbody>
 </table>

@@ -490,6 +490,8 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。
 
+Windows 原生环境默认使用 FlashAttention 2。下表中 ATTENTION_BACKEND 随 GPU 架构变化的默认值适用于 Linux 和 WSL2。
+
 ### 常用参数
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
@@ -512,7 +514,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力在 Windows 上默认使用 fa2。在 Linux 上，Hopper SM90 默认使用 fa3，其他 GPU 使用 fa2。</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。</td>
     </tr>
   </tbody>
 </table>

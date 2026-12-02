@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Windows x64 / WSL2 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
       <p align="center"><a href="server/README.md">Overview</a> · <a href="server/docs/INSTALL.md">Installation</a> · <a href="server/docs/API.md">API</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,9 +45,9 @@
 
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
-| **Server** (`server/`) | Native Windows x64 | 3.13 | Windows requires an NVIDIA GPU with compute capability 8.9 or later and a CUDA 13.0-capable driver. Allow at least 16 GB VRAM for the default context, plus headroom for a local game. |
-| **Server** (`server/`) | WSL2 (Ubuntu) or Linux `x86_64` | 3.13 | The Bash installer supports SM120 / SM90 with CUDA Toolkit 13.0 or 13.3. |
-| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (local or remote). |
+| **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
+| **Server (native Windows)** | Windows x64 | 3.13 | NVIDIA GPU with compute capability 8.9 or later and a CUDA 13.0-capable driver. At least 16 GB VRAM recommended for the default context. |
+| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
 
@@ -61,7 +61,24 @@
 
 ## Quick Start
 
-Run the local server in PowerShell with [native Windows](#windows-native) or in Ubuntu with [WSL2](#wsl2). Both work with the same Windows game client.
+<a id="windows-native"></a>
+
+### Native Windows (PowerShell)
+
+Open PowerShell in the repository root with `uv` and a CUDA 13.0-capable NVIDIA Windows driver installed. Set `-ModelPath` to your downloaded checkpoint directory.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
+```
+
+See the [native Windows installation guide](server/docs/INSTALL.md#windows-native) for prerequisites and the health check. Once the server is ready, continue with [client setup](#play).
+
+<a id="wsl2"></a>
+
+### WSL2 or a separate Linux host
+
+On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)).
 
 <a id="prepare"></a>
 
@@ -70,58 +87,43 @@ Run the local server in PowerShell with [native Windows](#windows-native) or in 
 With Git installed, open **Windows PowerShell** in your preferred parent directory and clone the repository:
 
 ```powershell
-git clone --branch feat/windows-native https://github.com/moonrailgun/Lumine2.git
+git clone https://github.com/LumineResearch/Lumine2.git
 cd Lumine2
 ```
 
-- **Native Windows** · Install a CUDA 13.0-capable NVIDIA Windows driver and `uv` (`winget install --id astral-sh.uv -e`). Reopen PowerShell after installation.
-- **WSL2** · Install an NVIDIA Windows driver with CUDA on WSL support. The Ubuntu installer prepares the Linux toolchain.
-- **Model weights:** Download [Lumine2](https://huggingface.co/LumineResearch/Lumine2) or [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) from Hugging Face and pass its directory when starting Server. Lumine2 is the model in the technical report (all reported results come from it) and usually thinks in Chinese, even in games with an English UI. Lumine2-EN uses the same recipe and data with a higher share of English: with an English system prompt and English HUD, it thinks in English. It has not been as thoroughly evaluated as Lumine2 and is recommended for English-speaking users. Both share the same Server and Client. For example, with the Hugging Face CLI (requires `huggingface_hub`): `hf download LumineResearch/Lumine2-EN --local-dir ./models/Lumine2-EN`.
+- **GPU driver:** Install an [NVIDIA Windows driver with CUDA on WSL support](https://docs.nvidia.com/cuda/wsl-user-guide/index.html). Do **not** install a Linux GPU driver inside WSL2. When running on one PC, the game and Server share VRAM; see [environment and VRAM notes](server/docs/INSTALL.md#step-1).
+- **Model weights:** Download [Lumine2](https://huggingface.co/LumineResearch/Lumine2) or [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) from Hugging Face and enter its directory when installing Server. Lumine2 is the model in the technical report (all reported results come from it) and usually thinks in Chinese, even in games with an English UI. Lumine2-EN uses the same recipe and data with a higher share of English: with an English system prompt and English HUD, it thinks in English. It has not been as thoroughly evaluated as Lumine2 and is recommended for English-speaking users. Both share the same Server and Client. For example, with the Hugging Face CLI (requires `huggingface_hub`): `hf download LumineResearch/Lumine2-EN --local-dir ~/models/Lumine2-EN`.
+- **WSL2 (same-PC setup only):** Run in **Windows PowerShell as administrator** (skip if Ubuntu 24.04 already runs under WSL2):
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Restart if prompted, open **Ubuntu 24.04**, and set up its username and password. For custom WSL storage locations or migration, see [paths and storage](server/docs/INSTALL.md#storage).
 
 <a id="install"></a>
 <a id="server-setup"></a>
 
 ### 2. Install and Start Server
 
-<a id="windows-native"></a>
-
-#### Native Windows
-
-Run these commands in PowerShell from the repository root. Set `-ModelPath` to your checkpoint directory. The installer detects the active GPU and tests the inference kernels.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\server\install.ps1
-powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
-```
-
-<a id="wsl2"></a>
-
-#### WSL2 (Ubuntu)
-
-For a new WSL2 setup, run this command in an administrator PowerShell, restart if prompted and finish initializing Ubuntu. If Ubuntu is already installed, continue below.
-
-```powershell
-wsl --install -d Ubuntu-24.04
-```
-
-From PowerShell at the repository root, run `wsl -d Ubuntu-24.04` to open Ubuntu. Run the commands below in Ubuntu, using the Linux path to your checkpoint. The installer saves the path for later launches.
+In the **WSL2 Ubuntu terminal**, navigate to the checkout’s `server/` directory (on a separate Linux GPU host, run directly in its `server/` directory):
 
 ```bash
-cd server
-bash install.sh --model-path ../models/Lumine2-EN
+# Install the environment once (you will be prompted for the local model path)
+bash install.sh
+
+# Start the server (default: Adaptive Thinking mode, port 8000)
 bash start.sh --idle-reset-secs 3600
 ```
-
-For drivers, storage and deployment on a separate Linux host, see the [WSL2 / Linux installation guide](server/docs/INSTALL.md#script-install).
 
 Wait until you see **`Uvicorn running on ...:8000`** and keep this terminal open.
 
 <details>
 <summary>Notes: startup parameters, modes, and speed tuning</summary>
 
-- **Recommended mode:** Both launchers default to **Adaptive Thinking** mode (`--reasoning`, up to 15 episodic thoughts, 120 recent frames, `--force-thinking-steps 120`), which is **recommended for gameplay**. `--no-reasoning` (**Instant** action-only mode, 135 recent frames) is intended **for testing only**.
+- **Recommended mode:** `start.sh` defaults to **Adaptive Thinking** mode (`--reasoning`, up to 15 episodic thoughts, 120 recent frames, `--force-thinking-steps 120`), which is **recommended for gameplay**. `--no-reasoning` (**Instant** action-only mode, 135 recent frames) is intended **for testing only**.
 - **Speed vs. capability trade-off:** To further speed up inference, you can lower `--force-thinking-steps` or `--action-window-frames` to keep the active context shorter, though this will trade off long-horizon memory and gameplay capability.
-- **Port & more options:** To use a different port, use `-Port <PORT>` in PowerShell or `--port <PORT>` in WSL2 and update `MODEL_API_URL` on the client to match. See [startup parameters and examples](server/docs/CONFIGURATION.md#startup-examples) and the [configuration appendix](server/docs/CONFIGURATION.md).
+- **Port & more options:** To use a different port, pass `--port <PORT>` and update `MODEL_API_URL` on the client to match. See [startup parameters and examples](server/docs/CONFIGURATION.md#startup-examples) and the [configuration appendix](server/docs/CONFIGURATION.md).
 
 </details>
 
@@ -133,7 +135,7 @@ Wait until you see **`Uvicorn running on ...:8000`** and keep this terminal open
 > **Recommended Game & Windows Settings:**
 > For optimal performance, set the resolution to **1080p (1920×1080)**, Windows display scaling to **100%**, and mouse settings to **default pointer sensitivity** with **"Enhance pointer precision" disabled**. Setting the in-game UI/HUD language to **Chinese or English** is also recommended.
 
-Open a second **Windows PowerShell** in the project root, enter `client/`, and install Client once:
+Return to **Windows PowerShell** in the project root, enter `client/`, and install Client once:
 
 ```powershell
 cd client

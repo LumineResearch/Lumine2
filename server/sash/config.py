@@ -169,8 +169,8 @@ SETTINGS: tuple[Setting, ...] = (
        "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
        choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention defaults to fa2 on Windows. On Linux, Hopper SM90 defaults to fa3 and other GPUs use fa2.",
-       "预填充注意力在 Windows 上默认使用 fa2。在 Linux 上，Hopper SM90 默认使用 fa3，其他 GPU 使用 fa2。"),
+       "Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.",
+       "预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
     _s("SM90_FA3_KV", "bool", "1", HARDWARE,
        "SM90: contiguous FP8 KV cache with FA3 prefill.",
        "在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。", advanced=True),
@@ -358,8 +358,10 @@ _DOC_SECTIONS = (
      "Request output limits, image-echo permissions, CPU threads and startup warmup. Host, port and session flags are listed in the [CLI reference](#command-line).",
      "设置请求输出上限、图像回传权限、CPU 线程数和启动预热。监听地址、端口及会话选项见[命令行参数](#command-line)。"),
     (HARDWARE, "hardware", "KV Cache and Compute Backends", "KV 缓存与计算后端",
-     "KV cache precision, attention backends and architecture-specific kernel switches.",
-     "选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。"),
+     "KV cache precision, attention backends and architecture-specific kernel switches.\n\n"
+     "Native Windows defaults to FlashAttention 2. The GPU-specific defaults for ATTENTION_BACKEND below apply to Linux and WSL2.",
+     "选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。\n\n"
+     "Windows 原生环境默认使用 FlashAttention 2。下表中 ATTENTION_BACKEND 随 GPU 架构变化的默认值适用于 Linux 和 WSL2。"),
     (PARALLEL, "parallel", "Tensor Parallelism (TP2)", "双卡张量并行（TP2）",
      "GPU count, supported pairs and two-GPU execution options. TP_RANK is set by the runtime and should not be configured manually.",
      "设置 GPU 数量、双卡组合及并行执行选项。TP_RANK 由运行时设置，请勿手动修改。"),
