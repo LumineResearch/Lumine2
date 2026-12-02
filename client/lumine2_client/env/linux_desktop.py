@@ -108,6 +108,17 @@ def find_game_windows(process_name):
         if pid in pids:
             windows.append((pid, window))
     if not windows:
+        # Minimal X11 clients and some wrappers do not set _NET_WM_PID. Fall
+        # back to an exact (case- and punctuation-insensitive) match against
+        # WM_CLASS and the title, which still names the executable for most
+        # games; never guess from a partial name.
+        wanted_name = _normalized_name(wanted)
+        if len(wanted_name) >= 3:
+            for window in display.client_windows():
+                candidates = (display.window_title(window), *display.window_class(window))
+                if any(_normalized_name(name) == wanted_name for name in candidates):
+                    windows.append((None, window))
+    if not windows:
         found = (f"Process {process_name!r} is running, but owns no X11/XWayland window; a native "
                  "Wayland window or another process namespace (Flatpak Steam) cannot be matched"
                  if pids else
@@ -116,6 +127,14 @@ def find_game_windows(process_name):
         print(f"{found}. To focus the game manually instead, remove process_name for this game "
               "from config.json.", flush=True)
     return windows
+
+
+def _normalized_name(name):
+    """Lowercase letters and digits only, without an .exe suffix."""
+    name = (name or "").casefold().strip()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return re.sub(r"[^a-z0-9]+", "", name)
 
 
 def process_matches(name, cmdline, wanted):

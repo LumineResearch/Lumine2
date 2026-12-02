@@ -264,10 +264,14 @@ class GeneralGameEnv(gym.Env):
         windows = desktop.find_game_windows(self.process_name)
         if not windows:
             raise RuntimeError(f"No visible window for running game process {self.process_name!r}")
-        if len({pid for pid, _ in windows}) > 1:
+        if len({pid for pid, _ in windows if pid is not None}) > 1:
             raise RuntimeError(f"Multiple games match {self.process_name!r}; keep only one instance open")
         self.game_pid, self.game_hwnd = windows[0]
-        print(f"Attached to {self.process_name} (PID {self.game_pid})", flush=True)
+        if self.game_pid is None:
+            print(f"Attached to {self.process_name} (window {self.game_hwnd:#x}, matched by "
+                  "class/title; no _NET_WM_PID)", flush=True)
+        else:
+            print(f"Attached to {self.process_name} (PID {self.game_pid})", flush=True)
 
     def refocus_game_window(self):
         self._check_stop()

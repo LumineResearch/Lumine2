@@ -513,6 +513,54 @@ class ProcessMatchTests(unittest.TestCase):
         self.assertFalse(matches(None, None, "game.exe"))
 
 
+@unittest.skipUnless(LINUX, "Linux backend")
+class WindowNameFallbackTests(unittest.TestCase):
+    """Windows of minimal X11 clients may have no _NET_WM_PID."""
+
+    class Display:
+        def __init__(self, windows):
+            self.windows = windows
+
+        def client_windows(self):
+            return list(self.windows)
+
+        def window_pid(self, window):
+            return self.windows[window]["pid"]
+
+        def window_title(self, window):
+            return self.windows[window]["title"]
+
+        def window_class(self, window):
+            return self.windows[window]["classes"]
+
+    def find(self, display, process_name, processes=()):
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch("psutil.process_iter", return_value=list(processes)):
+            with redirect_stdout(io.StringIO()):
+                return linux_desktop.find_game_windows(process_name)
+
+    def test_window_without_pid_matches_its_title(self):
+        display = self.Display({11: {"pid": None, "title": "glxgears", "classes": ()}})
+        self.assertEqual(self.find(display, "glxgears"), [(None, 11)])
+
+    def test_window_without_pid_matches_wm_class(self):
+        display = self.Display({11: {"pid": None, "title": "Some title",
+                                     "classes": ("cyberpunk2077.exe", "Cyberpunk2077.exe")}})
+        self.assertEqual(self.find(display, "Cyberpunk2077.exe"), [(None, 11)])
+
+    def test_partial_titles_do_not_match(self):
+        display = self.Display({11: {"pid": None, "title": "glxgears (2)", "classes": ()}})
+        self.assertEqual(self.find(display, "glx"), [])
+
+    def test_a_pid_match_wins_over_the_name_fallback(self):
+        display = self.Display({
+            11: {"pid": None, "title": "game", "classes": ()},
+            12: {"pid": 7, "title": "game", "classes": ()},
+        })
+        process = type("Process", (), {"pid": 7, "info": {"name": "game", "cmdline": None}})
+        self.assertEqual(self.find(display, "game", [process]), [(7, 12)])
+
+
 class TestServer:
     """A throwaway Xvfb server plus a client connection acting as window manager."""
 

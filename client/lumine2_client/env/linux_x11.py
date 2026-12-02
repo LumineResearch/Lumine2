@@ -201,6 +201,14 @@ class Display:
                 return value.decode(encoding, "replace")
         return ""
 
+    def window_class(self, window):
+        """The WM_CLASS instance and class strings, when the client sets them."""
+        value = self._property(window, "WM_CLASS")
+        if isinstance(value, bytes):
+            return tuple(part.decode("latin-1", "replace")
+                         for part in value.split(b"\0") if part)
+        return ()
+
     def window_exists(self, window):
         attributes = ctypes.create_string_buffer(512)  # XWindowAttributes, not inspected
         with self._lock:
