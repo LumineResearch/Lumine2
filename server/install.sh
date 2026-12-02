@@ -34,7 +34,7 @@ done
 trap 'printf "Installation failed at line %s. Fix the error above and rerun install.sh.\n" "$LINENO" >&2' ERR
 # 开始前：检查系统并确定模型路径；参数优先于上次保存的设置。
 # Before installation: check the OS and resolve the model path; arguments override saved settings.
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'Run this script in Linux x86_64 / WSL2, not Windows PowerShell.'
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'Use server/install.ps1 on Windows x64, or run this script on Linux x86_64.'
 cd "$APP_DIR"
 if [[ -f "$CACHE_DIR/launch.env" ]]; then
     source "$CACHE_DIR/launch.env"

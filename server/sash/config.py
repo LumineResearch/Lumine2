@@ -169,8 +169,8 @@ SETTINGS: tuple[Setting, ...] = (
        "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
        choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.",
-       "预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
+       "Prefill attention defaults to fa2 on Windows. On Linux, Hopper SM90 defaults to fa3 and other GPUs use fa2.",
+       "预填充注意力在 Windows 上默认使用 fa2。在 Linux 上，Hopper SM90 默认使用 fa3，其他 GPU 使用 fa2。"),
     _s("SM90_FA3_KV", "bool", "1", HARDWARE,
        "SM90: contiguous FP8 KV cache with FA3 prefill.",
        "在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。", advanced=True),
@@ -301,7 +301,9 @@ def validate(environ=None) -> None:
 # ── defaults ─────────────────────────────────────────────────────────────────
 
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper, so it cannot be the default everywhere."""
+    """The Windows installer ships FA2; the Linux Hopper installer also builds FA3."""
+    if sys.platform == "win32":
+        return "fa2"
     try:
         import torch
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
@@ -344,8 +346,8 @@ _DOC_SECTIONS = (
      "Action-frame windows, retained thoughts and cache maintenance. Frame counts here are distinct from the token capacity set by MAX_LEN.",
      "控制动作帧窗口、保留的思考轮数和缓存整理。这里的帧数窗口与 MAX_LEN 的 token 容量是不同的限制。"),
     (SAMPLING, "sampling", "Sampling", "采样",
-     "Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).",
-     "分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。"),
+     "Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).",
+     "分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。"),
     (MTP, "mtp", "Speculative Decoding (MTP)", "推测解码（MTP）",
      "Draft vocabularies, proposal temperatures, draft hops and MTP cache management.",
      "查询草稿词表、提议温度、草稿跳数和 MTP 缓存管理参数。"),

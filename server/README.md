@@ -7,35 +7,7 @@ Real-time inference and an OpenAI-compatible API for Lumine 2, built on Qwen3.5-
 
 <a id="deployment"></a>
 
-**Requirements:** Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3 · NVIDIA RTX 5090 (SM120) / H100 (SM90); other GPUs are not guaranteed.
-
-<details>
-<summary>Deployment: local WSL2 or a separate Linux server</summary>
-
-### Why Does Server Use a Linux Environment?
-
-Server accelerates inference with PyTorch / CUDA, FlashAttention, Triton and custom CUDA extensions. Its current installation workflow targets Linux. Upstream support guides this choice: [Triton's supported platforms](https://github.com/triton-lang/triton#compatibility) list Linux, and [FlashAttention's installation requirements](https://github.com/Dao-AILab/flash-attention#installation-and-features) specify Linux while noting that Windows compilation needs more testing. We therefore recommend a Linux environment for Server and its optimized kernels; native Windows server execution has not been validated.
-
-### One Windows PC: WSL2 Recommended
-
-On an **RTX 5090 Windows laptop or desktop**, the game and Client run directly on Windows, while Server runs in WSL2. [WSL2 (Windows Subsystem for Linux)](https://learn.microsoft.com/en-us/windows/wsl/about) runs a real Linux kernel in a lightweight virtual machine. Installing a distribution such as Ubuntu gives you a Linux terminal on that same Windows PC, without another computer or switching between operating systems.
-
-Server accesses the PC's NVIDIA GPU through [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html): install the GPU driver on Windows, and the Linux CUDA Toolkit and server Python environment inside WSL2. Client uses its own Windows Python environment and connects to Server at `http://localhost:8000`.
-
-WSL2 is recommended for compatibility with Linux inference dependencies and access to optimized GPU kernels. Actual performance still depends on the GPU, available VRAM and game workload. On one PC, the game and model share GPU resources; size the context according to the [environment and VRAM notes](docs/INSTALL.md#step-1).
-
-### Windows Client + Linux Server: No WSL2 Needed
-
-If you have a separate Linux GPU host, install and run Server directly on it. The Windows PC runs only the game and Client, connecting through the server's address. **Neither machine needs WSL2 for this setup.** Run the installation guide's Linux commands directly in the server's terminal.
-
-| Deployment | Where Server runs | Client connection URL |
-|---|---|---|
-| One Windows laptop or desktop | Linux environment in local WSL2 | `http://localhost:8000` |
-| Windows PC + Linux GPU host | Linux server; no WSL2 | `http://<server-address>:8000` |
-
-Follow the [server installation guide](docs/INSTALL.md) for setup commands.
-
-</details>
+On Windows x64, run Server and the game natively. Follow the three PowerShell steps below. For a Linux host or WSL2, follow the [Linux installation guide](docs/INSTALL.md#script-install).
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -53,30 +25,24 @@ Follow the [server installation guide](docs/INSTALL.md) for setup commands.
 
 ### 1.1 Install Server
 
-In the local **WSL2 Ubuntu terminal**, enter the checkout’s `server/` directory and run:
+Install the NVIDIA driver and `uv` listed in the [requirements](docs/INSTALL.md#windows-native), then open PowerShell at the repository root.
 
-```bash
-bash install.sh --model-path /path/to/model
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
 ```
-
-Replace the model path with your checkpoint directory, or omit `--model-path` to be prompted. The [model download link](docs/INSTALL.md#step-3) is still pending. Installer stages are **GPU and build tools → CUDA Toolkit → Python and server dependencies → verify and save**, with bilingual progress messages.
-
-Continue after `Server installation complete` appears.
 
 <a id="step-2"></a>
 
 ### 1.2 Start Server
 
-In the same terminal, run the following command. It loads the model path saved during installation:
+Set the path to your downloaded checkpoint and keep the terminal open.
 
-```bash
-bash start.sh --idle-reset-secs 3600
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
 ```
 
-Wait for `Uvicorn running on ...:8000` and keep this terminal open.
-
 <details>
-<summary>Notes: sampling, Reasoning and Instant modes</summary>
+<summary>Linux launcher examples for sampling, Reasoning and Instant modes</summary>
 
 Set sampling, mode and window options with startup flags. The examples use defaults; omit any flags you do not need to change. Restart Server to apply changes. Explicit flags override the corresponding environment variables.
 
@@ -111,15 +77,15 @@ The action window limits history frames. Use **Client’s `--max-steps`** for th
 
 ### 1.3 Check Server
 
-Open another WSL2 terminal and run:
+From a second PowerShell window:
 
-```bash
-curl --fail http://localhost:8000/health
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 
 **Ready when:** the response contains `"status": "ok"` and `"engine": "sash"`. Follow the [project quick start](../README.md#play) to run Client with Python on Windows and connect to this service.
 
-For later sessions, start Server at **1.2**, then run Client. Press **Ctrl+C** to stop Server. A separate Linux host uses the same installer with its own paths; see [installation](docs/INSTALL.md) for environment setup, storage locations and manual steps.
+For later sessions, start Server at **1.2**, then run Client. Press **Ctrl+C** to stop Server. See [installation](docs/INSTALL.md) for environment setup, storage locations and manual steps.
 
 <a id="architecture"></a>
 

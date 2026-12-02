@@ -13,14 +13,33 @@
   </tr>
 </table>
 
-> By default, the game and Client run on Windows, with Server in WSL2 on the same PC. Run these commands from `server/` in the **WSL2 Ubuntu terminal**. For a separate Linux GPU server, run them directly on that host.
+<a id="windows-native"></a>
+
+## Native Windows installation
+
+On Windows x64, install an NVIDIA driver that supports CUDA 13.0 and `uv` (`winget install --id astral-sh.uv -e`). Download the complete checkpoint. In a new PowerShell window at the repository root, run the following commands with your checkpoint directory.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
+```
+
+The engine uses FP8 and requires an NVIDIA GPU with compute capability 8.9 or later. The installer sets up Python 3.13 x64, PyTorch, Triton and FlashAttention 2 for Windows and tests the kernels on your GPU. Allow at least 16 GB VRAM for the default context, plus headroom for a local game.
+
+After model warmup, check the service from a second PowerShell window.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+Once `status` is `ok`, continue to [client installation](../../client/docs/INSTALL.md). The remaining sections cover Linux and WSL2.
 
 <a id="script-install"></a>
 
 <details>
-<summary>Quick installation: use the script (recommended)</summary>
+<summary>Linux / WSL2 script installation</summary>
 
-Set up WSL2 and the NVIDIA driver ([step 1](#step-1)) and download the complete checkpoint ([step 3](#step-3)), then run from `server/` in WSL2:
+Prepare the GPU environment and checkpoint on Linux or in WSL2, then run from `server/`:
 
 ```bash
 bash install.sh --model-path /path/to/model
@@ -37,7 +56,7 @@ bash start.sh --idle-reset-secs 3600
 
 | Item | Requirement |
 |---|---|
-| OS | Linux `x86_64`; the default same-PC setup uses WSL2 |
+| OS | Linux `x86_64`; also available in WSL2 |
 | Python | 3.13 |
 | CUDA Toolkit | 13.0 / 13.3, including `nvcc` |
 | Build tools | C++ compiler and Python headers |

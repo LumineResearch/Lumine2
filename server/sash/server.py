@@ -94,7 +94,7 @@ class _JsonlHandler(logging.Handler):
     """Appends one JSON object per log record to a file."""
     def __init__(self, path: str):
         super().__init__()
-        self._f = open(path, "a", buffering=1)   # line-buffered
+        self._f = open(path, "a", buffering=1, encoding="utf-8")   # line-buffered
 
     def emit(self, record: logging.LogRecord):
         try:

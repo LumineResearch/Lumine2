@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Windows x64 / Linux · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
       <p align="center"><a href="server/README.zh-CN.md">了解组件</a> · <a href="server/docs/INSTALL.zh-CN.md">安装指南</a> · <a href="server/docs/API.zh-CN.md">API 接口</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,8 +45,8 @@
 
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
-| **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2） | 3.13 | NVIDIA **RTX 5090** 或 **H100**（目前仅在这两款显卡上完成适配与测试，其他型号不保证可用）；CUDA **13.0 / 13.3**；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
-| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
+| **服务端**（`server/`） | Windows x64 或 Linux `x86_64` | 3.13 | Windows 需要支持 CUDA 13.0 的 NVIDIA 驱动和计算能力 8.9 及以上的 GPU。默认上下文建议至少 16 GB 显存，同机运行游戏时需预留额外显存。 |
+| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本机或远程服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
 
@@ -60,7 +60,7 @@
 
 ## 快速开始
 
-以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。
+在 Windows x64 上，服务端、客户端和游戏可以在同一台电脑上原生运行，无需安装 WSL。首次使用时按下面的步骤安装，以后只需启动服务端和客户端。
 
 <a id="prepare"></a>
 
@@ -69,43 +69,35 @@
 在已安装 Git 的 **Windows PowerShell** 中进入目标目录并克隆仓库：
 
 ```powershell
-git clone https://github.com/LumineResearch/Lumine2.git
+git clone --branch feat/windows-native https://github.com/moonrailgun/Lumine2.git
 cd Lumine2
 ```
 
-- **显卡驱动：** 安装支持 CUDA on WSL 的 [NVIDIA Windows 驱动](https://docs.nvidia.com/cuda/wsl-user-guide/index.html)（**切勿**在 WSL2 内单独安装 Linux 显卡驱动）。同机部署时游戏与推理共享显存，容量说明见[环境与显存说明](server/docs/INSTALL.zh-CN.md#step-1)。
-- **模型权重：** 从 Hugging Face 下载 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 或 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN)，安装 Server 时填入模型所在目录。Lumine2 是技术报告中的模型，报告中的所有结果均来自它，即使游戏界面为英文通常也用中文思考；Lumine2-EN 训练配方和数据相同，但提高了英文数据比例，搭配英文 system prompt 和英文 HUD 时用英文思考，尚未像 Lumine2 那样经过全面评测，更推荐英语用户使用。两者共用同一套 Server 与 Client。例如使用 Hugging Face CLI（需先安装 `huggingface_hub`）：`hf download LumineResearch/Lumine2 --local-dir ~/models/Lumine2`。
-- **WSL2（仅单机部署需要）：** 在**管理员权限的 Windows PowerShell** 中执行（已有 Ubuntu 24.04 / WSL2 可跳过）：
-
-```powershell
-wsl --install -d Ubuntu-24.04
-```
-
-按提示重启，打开 **Ubuntu 24.04** 完成用户名与密码初始化。如需自定义 WSL 存储位置或迁移，见[目录与存储说明](server/docs/INSTALL.zh-CN.md#storage)。
+- 安装支持 CUDA 13.0 的 NVIDIA Windows 驱动和 `uv`（`winget install --id astral-sh.uv -e`）。安装后重新打开 PowerShell。
+- **模型权重：** 从 Hugging Face 下载 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 或 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN)，启动 Server 时传入模型所在目录。Lumine2 是技术报告中的模型，报告中的所有结果均来自它，即使游戏界面为英文通常也用中文思考；Lumine2-EN 训练配方和数据相同，但提高了英文数据比例，搭配英文 system prompt 和英文 HUD 时用英文思考，尚未像 Lumine2 那样经过全面评测，更推荐英语用户使用。两者共用同一套 Server 与 Client。例如使用 Hugging Face CLI（需先安装 `huggingface_hub`）：`hf download LumineResearch/Lumine2 --local-dir ./models/Lumine2`。
 
 <a id="install"></a>
 <a id="server-setup"></a>
 
 ### 2. 安装并启动 Server
 
-在 **WSL2 的 Ubuntu 终端**进入项目的 `server/` 目录（独立 Linux GPU 服务器直接在其 `server/` 目录执行）：
+在项目根目录的 PowerShell 中执行以下命令，将 `-ModelPath` 改为实际权重目录。安装脚本会检测本机 GPU 并测试推理算子。
 
-```bash
-# 首次安装环境（按提示输入本地模型目录的 Linux 路径）
-bash install.sh
-
-# 启动推理服务（默认 Adaptive Thinking 模式，监听 8000 端口）
-bash start.sh --idle-reset-secs 3600
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
 ```
+
+Linux 部署请参见[服务端安装指南](server/docs/INSTALL.zh-CN.md#script-install)。
 
 等待终端出现 **`Uvicorn running on ...:8000`** 后保持此终端运行。
 
 <details>
 <summary>备注：启动参数、运行模式与速度调优</summary>
 
-- **推荐模式：** `start.sh` 默认启用 **Adaptive Thinking 模式**（`--reasoning`，最多保留 15 轮情节记忆、120 帧近期画面、`--force-thinking-steps 120`），**推荐始终使用该默认配置**；`--no-reasoning`（Instant 纯动作模式，保留最新 135 帧）**仅用于测试**。
+- **推荐模式：** `start.ps1` 默认启用 **Adaptive Thinking 模式**（`--reasoning`，最多保留 15 轮情节记忆、120 帧近期画面、`--force-thinking-steps 120`），**推荐始终使用该默认配置**；`--no-reasoning`（Instant 纯动作模式，保留最新 135 帧）**仅用于测试**。
 - **速度与能力权衡：** 如需进一步加快推理速度，可适当调小 `--force-thinking-steps` 或 `--action-window-frames` 以缩短上下文窗口，但这会影响模型的长程记忆与游戏能力。
-- **端口与更多参数：** 如需修改端口，添加 `--port <端口>` 并同步更新客户端的 `MODEL_API_URL`。更多示例见[启动参数与示例](server/docs/CONFIGURATION.zh-CN.md#startup-examples)和[配置附录](server/docs/CONFIGURATION.zh-CN.md)。
+- **端口与更多参数：** 如需修改端口，添加 `-Port <端口>` 并同步更新客户端的 `MODEL_API_URL`。更多示例见[启动参数与示例](server/docs/CONFIGURATION.zh-CN.md#startup-examples)和[配置附录](server/docs/CONFIGURATION.zh-CN.md)。
 
 </details>
 

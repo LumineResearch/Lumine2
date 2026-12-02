@@ -13,7 +13,7 @@
   </tr>
 </table>
 
-> 以下命令在 Windows 的 `client/` 目录执行。需要 Windows 和 Python 3.10+；默认在同一台电脑的 WSL2 中按[服务端指南](../../server/docs/INSTALL.zh-CN.md)启动 Server，游戏和 Client 在 Windows 中运行。
+> 在 Windows 的 `client/` 目录执行以下命令。客户端需要 Python 3.10+，同机部署时先按[Windows 服务端指南](../../server/docs/INSTALL.zh-CN.md#windows-native)启动模型。
 
 <a id="step-1"></a>
 
@@ -68,17 +68,11 @@ Invoke-RestMethod "$env:MODEL_BASE_URL/health"
 <details>
 <summary>备注：服务端运行模式与空闲超时</summary>
 
-先在本机 WSL2 中完成[服务端安装](../../server/docs/INSTALL.zh-CN.md)，设置 `MODEL_PATH`，并进入 `server/` 目录（`start.sh` 默认监听 8000 端口）。两种模式的启动命令：
+在项目根目录的 PowerShell 中启动服务端。默认使用 Reasoning 模式，空闲超时为 3600 秒。要使用 Instant 模式，可传入 `--no-reasoning`。
 
-```bash
-# Reasoning 模式（服务端默认：--action-window-frames 120 --force-thinking-steps 120）
-bash start.sh --reasoning --reasoning-history-rounds 15 --idle-reset-secs 3600
-
-# Instant 模式
-bash start.sh --no-reasoning --action-window-frames 135 --idle-reset-secs 3600
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2 -ServerArgs --no-reasoning
 ```
-
-服务端默认 `--idle-reset-secs 10`：超过 10 秒没有请求就会清空历史，评测时中途切走窗口等情况容易触发，建议设为 3600。
 
 </details>
 

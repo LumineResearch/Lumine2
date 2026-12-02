@@ -13,14 +13,33 @@
   </tr>
 </table>
 
-> 默认在同一台 Windows 电脑上运行游戏和 Client，通过 WSL2 运行 Server。以下命令均在 **WSL2 的 Ubuntu 终端**进入 `server/` 后执行；使用独立 Linux GPU 服务器时，直接在该服务器执行。
+<a id="windows-native"></a>
+
+## Windows 原生安装
+
+在 Windows x64 安装支持 CUDA 13.0 的 NVIDIA 驱动和 `uv`（`winget install --id astral-sh.uv -e`），并下载完整模型权重。重新打开 PowerShell，在项目根目录执行以下命令，将 `-ModelPath` 指向模型目录。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
+```
+
+推理使用 FP8，需要计算能力 8.9 及以上的 NVIDIA GPU。安装程序准备 Python 3.13 x64 和 Windows 版 PyTorch、Triton、FlashAttention 2，并在本机验证算子。默认上下文建议至少 16 GB 显存，同机运行游戏需另留显存。
+
+等待模型预热完成，在另一个 PowerShell 窗口检查服务。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+返回 `status: ok` 后，按[客户端安装指南](../../client/docs/INSTALL.zh-CN.md)继续。以下章节供选择 Linux 或 WSL2 环境的用户使用。
 
 <a id="script-install"></a>
 
 <details>
-<summary>快捷安装：使用脚本（推荐）</summary>
+<summary>Linux / WSL2 脚本安装</summary>
 
-先准备好 WSL2 和 NVIDIA 驱动（[第 1 步](#step-1)），并下载完整模型（[第 3 步](#step-3)），在 WSL2 的 `server/` 目录执行：
+在 Linux 主机或 WSL2 中准备好 NVIDIA 驱动与完整模型，在 `server/` 目录执行：
 
 ```bash
 bash install.sh --model-path /path/to/model
@@ -37,7 +56,7 @@ bash start.sh --idle-reset-secs 3600
 
 | 项目 | 要求 |
 |---|---|
-| 系统 | Linux `x86_64`；默认同机流程使用 WSL2 |
+| 系统 | Linux `x86_64`；也可在 WSL2 中运行 |
 | Python | 3.13 |
 | CUDA Toolkit | 13.0 / 13.3，含 `nvcc` |
 | 编译工具 | C++ 编译器、Python 头文件 |

@@ -1,4 +1,4 @@
-"""Dependency and Hopper/SM120 smoke checks without loading model weights.
+"""Dependency and GPU smoke checks without loading model weights.
 
 Run with ``python -m sash.check_install [--imports-only | --smoke | --verify-warmup]``.
 """
@@ -204,7 +204,7 @@ def _run_verify_warmup(model_path: str) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--imports-only', action='store_true', help='No CUDA device required; for image builds')
-    parser.add_argument('--smoke', action='store_true', help='Execute attention, FP8/paged KV, and causal-conv smoke checks on Hopper/SM120 GPUs')
+    parser.add_argument('--smoke', action='store_true', help='Execute attention, FP8/paged KV, and causal convolution on the active GPU')
     parser.add_argument('--verify-warmup', action='store_true', help='Run Engine warmup(), arm strict JIT guard, and assert 0 post-warmup Triton specializations/compiles across a multi-regime stress trajectory')
     parser.add_argument('--model-path', default=None, help='Model directory for --verify-warmup (defaults to MODEL_PATH or cached HF snapshot)')
     args = parser.parse_args()
@@ -220,16 +220,17 @@ def main():
         flash_attn_func,
         flash_attn_with_kvcache,
     )
-    for name in ('torchvision', 'transformers', 'fla', 'causal_conv1d', 'fastapi', 'uvicorn'):
+    for name in ('torchvision', 'transformers', 'fla', 'fastapi', 'uvicorn'):
         importlib.import_module(name)
     # The third-party symbols the server imports; fail here rather than at model load.
     from transformers import AutoProcessor, AutoTokenizer  # noqa: F401
     from transformers.image_processing_utils_fast import SizeDict  # noqa: F401
     from fla.ops.gated_delta_rule import chunk_gated_delta_rule  # noqa: F401
-    from causal_conv1d import causal_conv1d_fn  # noqa: F401
-    packages = ('torch', 'torchvision', 'triton', 'transformers', 'flash-linear-attention',
-                'causal-conv1d', 'flash_attn_3')
-    versions = {p: importlib.metadata.version(p) for p in packages if p != 'flash_attn_3' or ATTENTION_BACKEND == 'fa3'}
+    from sash.kernels.causal_conv import causal_conv1d_fn
+    packages = ['torch', 'torchvision', 'transformers', 'flash-linear-attention',
+                'flash_attn_3' if ATTENTION_BACKEND == 'fa3' else 'flash-attn']
+    packages.extend(['triton-windows'] if sys.platform == 'win32' else ['triton', 'causal-conv1d'])
+    versions = {p: importlib.metadata.version(p) for p in packages}
     result = dict(python=sys.version.split()[0], machine=platform.machine(), packages=versions,
                   attention_module=flash_attn_func.__module__, defaults=config.snapshot())
     sm120_ready = False
@@ -243,7 +244,7 @@ def main():
         for name in ('sash.kernels.arch_profile', 'sash.kernels.kv_backend', 'sash.kernels.decode_dequant',
                      'sash.kernels.gdn_t4', 'sash.kernels.decode_gemm_bk',
                      'sash.kernels.spec_sampler_exact_parallel', 'sash.kernels.paged_kv', 'sash.kernels.sm90_fp8_kv',
-                     'sash.kernels.vit_fp8', 'sash.kernels.sm120_fmha'):
+                     'sash.kernels.vit_fp8'):
             importlib.import_module(name)
         from sash.kernels.arch_profile import get_arch_profile
         arch = get_arch_profile()
@@ -256,10 +257,12 @@ def main():
             'fused_fp8_decode': arch.fused_fp8_decode,
             'vit_fp8_opt': arch.vit_fp8_opt,
         }
-        from sash.kernels import sm120_fmha
-        if arch.is_sm120:
+        if arch.use_sm120_prefill:
+            from sash.kernels import sm120_fmha
             sm120_fmha._check_cutlass_dsl_version()
             sm120_ready = True
+        elif arch.is_sm120:
+            result['sm120_fmha'] = 'using FlashAttention prefill on Windows'
         else:
             result['sm120_fmha'] = f'skipped (requires SM120; found SM{capability[0]}{capability[1]})'
     if args.smoke:
@@ -313,7 +316,7 @@ def main():
             qd_p = torch.randn(1, 4, 16, 256, device='cuda', dtype=torch.bfloat16)
             assert torch.isfinite(pkv.fused_decode_attn_fp8_paged(
                 qd_p, kp, vp, torch.tensor([12], dtype=torch.int32, device='cuda'), 4, 256 ** -0.5)).all()
-            if capability == (9, 0) and ATTENTION_BACKEND == 'fa3':
+            if capability == (9, 0) and (ATTENTION_BACKEND == 'fa3' or arch.kv_backend_kind == 'sm90_contig_fp8_vt'):
                 kc_bf = torch.zeros(1, 512, 4, 256, device='cuda', dtype=torch.bfloat16)
                 vc_bf = torch.zeros(1, 512, 4, 256, device='cuda', dtype=torch.bfloat16)
                 k_new = torch.randn(1, 16, 4, 256, device='cuda', dtype=torch.bfloat16)
@@ -349,11 +352,30 @@ def main():
                     out_f8_dec.float().flatten(), out_dec.float().flatten(), dim=0
                 ).item()
                 assert cos_f8 > 0.995, f'SM90 FP8 V_T decode cosine similarity too low: {cos_f8}'
-                result['sm90_fa3_kv_smoke'] = 'passed'
+                if ATTENTION_BACKEND == 'fa3':
+                    result['sm90_fa3_kv_smoke'] = 'passed'
                 result['sm90_fp8_kv_smoke'] = f'passed (prefill_cos={cos_pf:.6f}, decode_cos={cos_f8:.6f})'
+            if sys.platform == 'win32' or capability == (8, 9):
+                from sash.kernels.kernels import fp8_epilogue_scale
+                # Check the FP8 cuBLAS multiply and per-row/column scale epilogue.
+                a = torch.randint(-3, 4, (4, 128), device='cuda').to(torch.float8_e4m3fn)
+                w = torch.randint(-3, 4, (64, 128), device='cuda').to(torch.float8_e4m3fn)
+                row = torch.rand(4, 1, device='cuda')
+                col = torch.rand(1, 64, device='cuda')
+                expected = ((a.float() @ w.float().T) * row * col).bfloat16()
+                unit = torch.ones(1, device='cuda')
+                raw = torch._scaled_mm(a, w.T, scale_a=unit, scale_b=unit, out_dtype=torch.float32)
+                torch.testing.assert_close(fp8_epilogue_scale(raw, row, col), expected, atol=0, rtol=0)
+                result['fp8_linear_smoke'] = 'passed'
             x = torch.randn(1, 16, 8, device='cuda', dtype=torch.bfloat16)
             weight = torch.randn(16, 4, device='cuda', dtype=torch.bfloat16)
             assert torch.isfinite(causal_conv1d_fn(x, weight, activation='silu')).all()
+            if sys.platform == 'win32':
+                hist = torch.randn_like(x[..., :3])
+                windows = torch.cat((hist, x), dim=-1).float().unfold(-1, 4, 1)
+                expected = torch.nn.functional.silu((windows * weight[None, :, None, :]).sum(-1))
+                actual = causal_conv1d_fn(x, weight, initial_states=hist, activation='silu')
+                torch.testing.assert_close(actual, expected.bfloat16(), rtol=0.008, atol=0.001)
             torch.cuda.synchronize()
         result['gpu_smoke'] = 'passed'
     if args.verify_warmup:
