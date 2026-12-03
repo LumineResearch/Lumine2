@@ -434,6 +434,15 @@ class TP2Coordinator:
             allow_pcie_nv12_pair=allow_pcie_nv12,
             require_p2p=(transport == "p2p"),
         )
+        cap0 = torch.cuda.get_device_capability(0)
+        cap1 = torch.cuda.get_device_capability(1)
+        if cap0 != cap1:
+            raise RuntimeError(
+                f"TP_SIZE=2 requires matching compute capability across both GPUs; "
+                f"got GPU 0 {names[0]!r} (SM {cap0[0]}.{cap0[1]}) and "
+                f"GPU 1 {names[1]!r} (SM {cap1[0]}.{cap1[1]}). "
+                "Set CUDA_VISIBLE_DEVICES to a homogeneous GPU pair."
+            )
 
         _pin_numa0_cores(rank=0)
         torch.cuda.set_device(0)

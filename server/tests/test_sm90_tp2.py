@@ -608,6 +608,99 @@ class SM90TP2Tests(unittest.TestCase):
             shm.close()
             shm.unlink()
 
+    def test_tp2_context_strict_fence_defaults_with_apply_defaults(self):
+        import os
+        from unittest.mock import MagicMock, patch
+        from sash import config
+        import sash.kernels.tp2_p2p as tp2_p2p
+
+        fake_ext = MagicMock()
+        fake_ext.alloc_raw_device.return_value = 0x1000
+        fake_ext.enable_peer_access.return_value = True
+        fake_ext.get_ipc_handle.return_value = b"ipc"
+        fake_ext.host_register_mapped.return_value = 0x2000
+
+        with (
+            patch.object(tp2_p2p, "load_p2p_ext", return_value=fake_ext),
+            patch.object(tp2_p2p.torch.cuda, "set_device"),
+            patch.object(tp2_p2p, "_SHM_HALF_NBYTES", 4096),
+            patch.object(tp2_p2p, "_SHM_TOTAL_NBYTES", 8192),
+        ):
+            env = {}
+            config.apply_defaults(env)
+            with patch.dict(os.environ, env, clear=True):
+                ctx_shm = TP2Context(rank=0, device_idx=0, peer_device_idx=1, transport="shm")
+                try:
+                    self.assertTrue(ctx_shm.strict_fence)
+                finally:
+                    ctx_shm.close()
+
+                ctx_p2p = TP2Context(rank=0, device_idx=0, peer_device_idx=1, transport="p2p")
+                try:
+                    self.assertFalse(ctx_p2p.strict_fence)
+                finally:
+                    ctx_p2p.close()
+
+            with patch.dict(os.environ, {**env, "TP2_P2P_STRICT_FENCE": "0"}, clear=True):
+                ctx_override = TP2Context(rank=0, device_idx=0, peer_device_idx=1, transport="shm")
+                try:
+                    self.assertFalse(ctx_override.strict_fence)
+                finally:
+                    ctx_override.close()
+
+    def test_tp2_context_shm_cleanup_and_memlock_error_hint(self):
+        import gc
+        from pathlib import Path as _Path
+        from unittest.mock import MagicMock, patch
+        import weakref
+        import sash.kernels.tp2_p2p as tp2_p2p
+
+        fake_ext = MagicMock()
+        fake_ext.alloc_raw_device.return_value = 0x1000
+        fake_ext.host_register_mapped.return_value = 0x2000
+
+        with (
+            patch.object(tp2_p2p, "load_p2p_ext", return_value=fake_ext),
+            patch.object(tp2_p2p.torch.cuda, "set_device"),
+            patch.object(tp2_p2p, "_SHM_HALF_NBYTES", 4096),
+            patch.object(tp2_p2p, "_SHM_TOTAL_NBYTES", 8192),
+        ):
+            ctx = TP2Context(rank=0, device_idx=0, peer_device_idx=1, transport="shm")
+            shm_file = _Path(ctx.shm_path)
+            self.assertTrue(shm_file.exists())
+            ref = weakref.ref(ctx)
+            ctx.close()
+            self.assertFalse(shm_file.exists())
+            del ctx
+            gc.collect()
+            self.assertIsNone(ref())
+
+            fake_ext.host_register_mapped.side_effect = RuntimeError("out of memory")
+            before = set(_Path("/dev/shm").glob("lumine_tp2_*"))
+            with self.assertRaisesRegex(RuntimeError, r"RLIMIT_MEMLOCK|ulimit -l"):
+                TP2Context(rank=0, device_idx=0, peer_device_idx=1, transport="shm")
+            after = set(_Path("/dev/shm").glob("lumine_tp2_*"))
+            self.assertEqual(after - before, set())
+
+    def test_tp2_coordinator_rejects_heterogeneous_gpu_capabilities(self):
+        import os
+        from unittest.mock import patch
+        from sash.kernels.tp2_runtime import TP2Coordinator
+
+        with (
+            patch.dict(
+                os.environ,
+                {"TP2_TRANSPORT": "shm", "CUDA_VISIBLE_DEVICES": "0,1", "TP2_ALLOW_ANY_PAIR": "0"},
+                clear=False,
+            ),
+            patch("torch.cuda.device_count", return_value=2),
+            patch("torch.cuda.get_device_name", side_effect=["NVIDIA RTX 5090", "NVIDIA GeForce GT 1030"]),
+            patch("torch.cuda.can_device_access_peer", return_value=False),
+            patch("torch.cuda.get_device_capability", side_effect=[(12, 0), (6, 1)]),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "matching compute capability"):
+                TP2Coordinator("/nonexistent/model", 4096)
+
     def _run_dual_gpu(self, mode: str, seed: int = 41, transport: str = "p2p"):
         ctx = mp.get_context("spawn")
         p0, c0 = ctx.Pipe()

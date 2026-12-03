@@ -329,25 +329,24 @@ class TP2Context:
         self.device_idx = device_idx
         self.peer_device_idx = peer_device_idx
         self.transport = transport
-        if strict_fence is not None:
-            self.strict_fence = bool(strict_fence)
-        elif "TP2_P2P_STRICT_FENCE" in os.environ:
-            self.strict_fence = config.get_bool("TP2_P2P_STRICT_FENCE")
-        else:
-            # Mapped pinned host SHM over PCIe uses explicit sys-scope fences by default.
-            self.strict_fence = (transport == "shm")
-        self.ext = load_p2p_ext()
-
-        torch.cuda.set_device(device_idx)
-        self._local_seq_ptr = int(self.ext.alloc_raw_device(_LOCAL_SEQ_NBYTES))
+        self.strict_fence = (
+            config.get_bool("TP2_P2P_STRICT_FENCE", transport == "shm")
+            if strict_fence is None
+            else bool(strict_fence)
+        )
+        self._closed = False
+        self._local_seq_ptr = 0
         self._local_slab_ptr = 0
         self._peer_slab_ptr = 0
-        self._closed = False
         self._shm_path: str | None = None
         self._shm_owns_file = False
         self._shm_fd: int | None = None
         self._shm_mmap: mmap.mmap | None = None
         self._shm_host_addr = 0
+        self.ext = load_p2p_ext()
+
+        torch.cuda.set_device(device_idx)
+        self._local_seq_ptr = int(self.ext.alloc_raw_device(_LOCAL_SEQ_NBYTES))
 
         if transport == "p2p":
             if not self.ext.enable_peer_access(peer_device_idx):
@@ -360,13 +359,27 @@ class TP2Context:
             if rank == 0:
                 if shm_path is None:
                     shm_path = f"/dev/shm/lumine_tp2_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-                    fd = os.open(shm_path, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o600)
-                    os.ftruncate(fd, _SHM_TOTAL_NBYTES)
+                    fd = os.open(shm_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+                    try:
+                        os.ftruncate(fd, _SHM_TOTAL_NBYTES)
+                    except Exception:
+                        os.close(fd)
+                        try:
+                            os.unlink(shm_path)
+                        except FileNotFoundError:
+                            pass
+                        raise
                     os.close(fd)
                     self._shm_owns_file = True
-                self._map_shm_slab(shm_path, zero_init=self._shm_owns_file)
+                    self._shm_path = shm_path
+                try:
+                    self._map_shm_slab(shm_path, zero_init=self._shm_owns_file)
+                except Exception:
+                    self._unlink_shm_file()
+                    raise
                 self._ipc_handle = f"{_SHM_PREFIX}{shm_path}".encode("utf-8")
-                atexit.register(self._unlink_shm_file)
+                if self._shm_owns_file:
+                    atexit.register(self._unlink_shm_file)
             elif shm_path is not None:
                 self._map_shm_slab(shm_path, zero_init=False)
                 self._ipc_handle = _SHM_MAPPED_TOKEN
@@ -382,7 +395,15 @@ class TP2Context:
             if zero_init:
                 # Fault and zero all pages upfront before pinning for CUDA.
                 ctypes.memset(host_addr, 0, _SHM_TOTAL_NBYTES)
-            dev_base = int(self.ext.host_register_mapped(host_addr, _SHM_TOTAL_NBYTES))
+            try:
+                dev_base = int(self.ext.host_register_mapped(host_addr, _SHM_TOTAL_NBYTES))
+            except RuntimeError as exc:
+                mib = _SHM_TOTAL_NBYTES / (1024 * 1024)
+                raise RuntimeError(
+                    f"cudaHostRegister failed while pinning {mib:.1f} MiB host SHM slab "
+                    f"({shm_path}): {exc}. Check locked memory limit (`ulimit -l` / "
+                    "RLIMIT_MEMLOCK; e.g. `ulimit -l unlimited` or `--ulimit memlock=-1`)."
+                ) from exc
         except Exception:
             if mm is not None:
                 mm.close()
@@ -396,6 +417,10 @@ class TP2Context:
         self._peer_slab_ptr = dev_base + _SHM_HALF_NBYTES if self.rank == 0 else dev_base
 
     def _unlink_shm_file(self) -> None:
+        try:
+            atexit.unregister(self._unlink_shm_file)
+        except Exception:
+            pass
         if self._shm_owns_file and self._shm_path:
             try:
                 os.unlink(self._shm_path)
