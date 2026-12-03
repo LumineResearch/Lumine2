@@ -72,7 +72,7 @@ else
 fi
 MISSING_GSTREAMER=0
 if command -v gst-launch-1.0 >/dev/null && command -v gst-inspect-1.0 >/dev/null; then
-    for element in "$SOURCE_ELEMENT" videorate videoscale videoconvert fdsink; do
+    for element in "$SOURCE_ELEMENT" queue videoscale videoconvert fdsink; do
         if ! gst-inspect-1.0 --exists "$element" >/dev/null 2>&1; then
             warn "GStreamer element '$element' is missing."
             MISSING_GSTREAMER=1

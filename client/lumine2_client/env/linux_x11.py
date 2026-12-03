@@ -136,17 +136,28 @@ class Display:
         if hasattr(lib, "XSetIOErrorExitHandler"):
             lib.XSetIOErrorExitHandler(pointer, _on_io_exit, None)
 
+    @property
+    def connected(self):
+        """False once the connection was closed or the server went away."""
+        return self._dpy is not None and self._dpy not in _lost
+
     def _check(self):
+        if self._dpy is None:
+            raise RuntimeError("The connection to the X server is closed")
         if self._dpy in _lost:
             raise RuntimeError("Lost the connection to the X server")
 
     def close(self):
         with self._lock:
-            if self._dpy is not None and self._dpy not in _lost:
-                self._lib.XCloseDisplay(self._dpy)
-            self._dpy = None
+            pointer, self._dpy = self._dpy, None
+            if pointer is not None:
+                # A lost connection is closed as well: that frees its socket,
+                # and a later connection may then reuse the same address.
+                self._lib.XCloseDisplay(pointer)
+                _lost.discard(pointer)
 
     def _atom(self, name):
+        """Intern an atom; the caller holds the lock and has checked the connection."""
         if name not in self._atoms:
             self._atoms[name] = self._lib.XInternAtom(self._dpy, name.encode(), False)
         return self._atoms[name]
@@ -224,11 +235,11 @@ class Display:
         event = _ClientMessage.from_buffer(storage)
         event.type = _CLIENT_MESSAGE
         event.window = window
-        event.message_type = self._atom("_NET_ACTIVE_WINDOW")
         event.format = 32
         event.data[0] = _SOURCE_PAGER
         with self._lock:
             self._check()
+            event.message_type = self._atom("_NET_ACTIVE_WINDOW")
             sent = self._lib.XSendEvent(self._dpy, self.root, False, _SUBSTRUCTURE_MASK, storage)
             self._lib.XFlush(self._dpy)
             self._check()

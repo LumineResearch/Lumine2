@@ -262,7 +262,7 @@ The [control panel](#control-panel) works on Linux too. Its window list shows X1
 
 - **Process names:** the kernel shortens process names to 15 characters, so `ps` shows `Cyberpunk2077.e`; keep the full executable name in `config.json`. Windows that do not publish `_NET_WM_PID` are matched by `WM_CLASS` or their exact title instead. If the game window is still not found (for example with Flatpak Steam, whose games run in their own process namespace), pick the window in the [control panel](#control-panel) or pass its id with `--window-id`, or start with `--manual-focus` and switch to the game during the countdown.
 - **Ctrl+F12 everywhere:** `sudo usermod -aG input "$USER"`, then log in again. On Fedora Atomic systems such as Bazzite, first run `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`. Members of this group can read all keyboard input, so decide whether that fits your machine.
-- **Display scaling:** with scaling other than 100%, the captured monitor is resized to its logical size before the usual resize to 1280×720.
+- **Display scaling:** with scaling other than 100%, the captured monitor is resized to its logical size before the usual resize to 1280×720. If the desktop does not report the monitor size, the picture is fitted into a 1920×1080 frame with black borders; it is never stretched.
 - **Screen sharing:** stopping the share from the desktop's indicator ends capture, and the client exits with a capture error.
 
 </details>

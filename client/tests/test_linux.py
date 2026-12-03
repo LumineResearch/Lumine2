@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -58,7 +59,7 @@ def windows_key_table():
     source = (ROOT / "lumine2_client/env/windows_input.py").read_text(encoding="utf-8")
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "KEYBOARD_MAPPING":
-            return {key.value: value for key, value in zip(node.value.keys, node.value.values)}
+            return {key.value: value for key, value in zip(node.value.keys, node.value.values, strict=True)}
     raise AssertionError("KEYBOARD_MAPPING not found")
 
 
@@ -89,9 +90,10 @@ class FakeKernel:
 
     def __init__(self):
         self.ioctls, self.written, self.closed = [], [], []
+        self.accepts = None  # bytes taken per write; None takes everything
 
     def open(self, path, flags):
-        self.path = path
+        self.path, self.flags = path, flags
         return 99
 
     def ioctl(self, fd, request, argument=0):
@@ -99,6 +101,9 @@ class FakeKernel:
         return 0
 
     def write(self, fd, data):
+        data = bytes(data)
+        if self.accepts is not None:
+            data = data[:self.accepts]
         self.written.append(data)
         return len(data)
 
@@ -126,6 +131,9 @@ class UinputTests(unittest.TestCase):
         linux_input.open_device()  # idempotent
         requests = [request for request, _ in self.kernel.ioctls]
         self.assertEqual(self.kernel.path, "/dev/uinput")
+        # Write-only and blocking: a non-blocking descriptor could refuse an event.
+        self.assertEqual(self.kernel.flags & os.O_ACCMODE, os.O_WRONLY)
+        self.assertFalse(self.kernel.flags & os.O_NONBLOCK)
         self.assertEqual(self.kernel.ioctls[0], (0x40045564, 1))  # UI_SET_EVBIT, EV_KEY
         keys = {argument for request, argument in self.kernel.ioctls if request == 0x40045565}
         self.assertEqual(keys, {*linux_input.KEYBOARD_MAPPING.values(), 0x110, 0x111, 0x112})
@@ -153,6 +161,16 @@ class UinputTests(unittest.TestCase):
             event(2, 0, 3) + SYN,
             event(2, 8, -2) + SYN,
         ])
+
+    def test_a_short_write_is_continued_until_every_event_is_sent(self):
+        self.kernel.accepts = 24  # one input_event per write
+        self.assertTrue(linux_input.move_mouse(-5, 7))
+        self.assertEqual(self.kernel.written, [event(2, 0, -5), event(2, 1, 7), SYN])
+
+    def test_a_write_that_takes_nothing_is_reported(self):
+        self.kernel.accepts = 0
+        self.assertFalse(linux_input.set_key("w", True))
+        self.assertEqual(len(self.kernel.written), 1)  # no endless retry
 
     def test_unknown_key_is_refused_without_an_event(self):
         self.assertFalse(linux_input.set_key("no-such-key", True))
@@ -251,15 +269,17 @@ class CaptureTests(unittest.TestCase):
         self.sink = FrameSink()
         self.stop_event = threading.Event()
 
-    def capture(self, width, height, frames, linger=True, **options):
+    def capture(self, width, height, frames, linger=True, store_frame=None, **options):
         environment = {"FAKE_FRAMES": str(frames), "FAKE_LINGER": "1" if linger else ""}
         patcher = patch.dict(os.environ, environment)
         patcher.start()
         self.addCleanup(patcher.stop)
         capture = linux_capture.Capture(
-            lambda fd: [str(self.launcher), *linux_capture.pipeline(["testsrc"], width, height, fd)],
-            width, height, store_frame=self.sink.store, capture_failed=self.sink.fail,
-            capture_closed=self.sink.closed.set, stop_event=self.stop_event, **options)
+            lambda fd: [str(self.launcher),
+                        *linux_capture.pipeline(["testsrc"], width, height, fd, keep_aspect=True)],
+            width, height, store_frame=store_frame or self.sink.store,
+            capture_failed=self.sink.fail, capture_closed=self.sink.closed.set,
+            stop_event=self.stop_event, **options)
         self.addCleanup(capture.stop)
         capture.start()
         return capture
@@ -323,13 +343,110 @@ class CaptureTests(unittest.TestCase):
                                             capture_closed=None, stop_event=self.stop_event)
 
     def test_pipeline_description(self):
-        arguments = linux_capture.pipeline(["pipewiresrc", "fd=7", "path=42"], 1920, 1080, 9)
+        arguments = linux_capture.pipeline(["pipewiresrc", "fd=7", "path=42"], 1920, 1080, 9,
+                                           keep_aspect=True)
         self.assertEqual(arguments[:3], ["pipewiresrc", "fd=7", "path=42"])
-        self.assertIn("video/x-raw,format=BGR,width=1920,height=1080", arguments)
+        # Borders only keep the picture's shape while the output pixels are square.
+        self.assertIn("add-borders=true", arguments)
+        self.assertIn("video/x-raw,format=BGR,width=1920,height=1080,pixel-aspect-ratio=1/1",
+                      arguments)
         self.assertEqual(arguments[-3:], ["fdsink", "fd=9", "sync=false"])
         # Only the newest frame waits, ahead of the costly conversion.
         self.assertLess(arguments.index("leaky=downstream"), arguments.index("videoconvert"))
         self.assertNotIn("videorate", arguments)
+
+    def test_the_installer_checks_the_elements_the_pipeline_uses(self):
+        arguments = linux_capture.pipeline(["SOURCE"], 4, 2, 9, keep_aspect=True)
+        elements = {arguments[index + 1] for index, argument in enumerate(arguments)
+                    if argument == "!" and not arguments[index + 1].startswith("video/")}
+        script = (ROOT / "install.sh").read_text(encoding="utf-8")
+        checked = re.search(r'for element in "\$SOURCE_ELEMENT" (.+); do', script).group(1)
+        self.assertEqual(set(checked.split()), elements)
+
+    def test_an_exact_size_region_is_copied_without_borders(self):
+        arguments = linux_capture.pipeline(["ximagesrc"], 1280, 720, 9, keep_aspect=False)
+        self.assertIn("add-borders=false", arguments)
+        self.assertIn("video/x-raw,format=BGR,width=1280,height=720", arguments)
+
+    def start_with(self, environment, **patches):
+        """Run start_capture() against the fake launcher; return (keep_aspect, size, output)."""
+        seen = []
+        real_pipeline = linux_capture.pipeline
+
+        def pipeline(source, width, height, output_fd, *, keep_aspect):
+            seen.append((keep_aspect, (width, height)))
+            return real_pipeline(source, width, height, output_fd, keep_aspect=keep_aspect)
+
+        output = io.StringIO()
+        with patch.dict(os.environ, {"FAKE_FRAMES": "1", "FAKE_LINGER": "1", **environment}), \
+                patch.object(linux_capture.shutil, "which", return_value=str(self.launcher)), \
+                patch.object(linux_capture, "pipeline", pipeline), redirect_stdout(output):
+            for name in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+                if name not in environment:
+                    os.environ.pop(name, None)
+            patchers = [patch.object(linux_capture, name, value)
+                        for name, value in patches.items()]
+            for patcher in patchers:
+                patcher.start()
+            try:
+                control = linux_capture.start_capture(
+                    1, store_frame=self.sink.store, capture_failed=self.sink.fail,
+                    capture_closed=self.sink.closed.set, stop_event=self.stop_event)
+                control.stop()
+            finally:
+                for patcher in patchers:
+                    patcher.stop()
+        return (*seen[0], output.getvalue())
+
+    def test_an_unknown_monitor_size_is_fitted_not_stretched(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        connection = type("Connection", (), {"close": lambda self: None})()
+        keep_aspect, size, output = self.start_with(
+            {"WAYLAND_DISPLAY": "wayland-0"}, DEFAULT_SIZE=(16, 9),
+            open_portal_stream=lambda stop_event: (connection, read_fd, 42, None))
+        self.assertEqual((keep_aspect, size), (True, (16, 9)))
+        self.assertIn("did not report the monitor size", output)
+        self.assertIn("not stretched", output)
+
+    def test_an_x11_monitor_is_captured_at_its_own_size(self):
+        keep_aspect, size, output = self.start_with(
+            {"DISPLAY": ":77"}, _x11_monitor=lambda monitor_index: (0, 0, 6, 4))
+        self.assertEqual((keep_aspect, size, output), (False, (6, 4), ""))
+
+    def test_the_error_log_is_closed_by_the_reader_even_after_stop_gave_up(self):
+        release = threading.Event()
+
+        def store(frame):
+            self.sink.store(frame)
+            release.wait(10)  # a receiver that is still busy when stop() returns
+
+        capture = self.capture(width=4, height=2, frames=1, store_frame=store)
+        self.assertTrue(self.sink.wait_for(1))
+        with patch.object(linux_capture, "STOP_SECONDS", 0.05):
+            capture.stop()
+        self.assertTrue(capture._thread.is_alive())
+        self.assertFalse(capture._errors.closed)
+        release.set()
+        capture._thread.join(10)
+        self.assertFalse(capture._thread.is_alive())
+        self.assertTrue(capture._errors.closed)
+
+    def test_a_reader_that_cannot_start_leaks_no_descriptor(self):
+        before = set(os.listdir("/proc/self/fd"))
+        capture = linux_capture.Capture(
+            lambda fd: [str(self.launcher),
+                        *linux_capture.pipeline(["testsrc"], 4, 2, fd, keep_aspect=True)],
+            4, 2, store_frame=self.sink.store, capture_failed=self.sink.fail,
+            capture_closed=self.sink.closed.set, stop_event=self.stop_event)
+        with patch.dict(os.environ, {"FAKE_FRAMES": "0", "FAKE_LINGER": "1"}), \
+                patch.object(linux_capture.threading.Thread, "start",
+                             side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaisesRegex(RuntimeError, "can't start new thread"):
+                capture.start()
+        capture.stop()
+        self.assertTrue(capture._errors.closed)
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before)
 
     def test_reading_is_paced_so_a_fast_source_is_throttled(self):
         with patch.object(linux_capture, "CAPTURE_FPS", 20):
@@ -575,13 +692,65 @@ class WindowNameFallbackTests(unittest.TestCase):
         self.assertEqual(self.find(display, "game", [process]), [(7, 12)])
 
 
+@unittest.skipUnless(LINUX and shutil.which("gst-launch-1.0"), "Requires Linux and GStreamer")
+class GStreamerTests(unittest.TestCase):
+    """The real pipeline, fed by a test source instead of a screen."""
+
+    def frame(self, source_size, frame_size, keep_aspect):
+        width, height = frame_size
+        frames, errors = [], []
+        arrived = threading.Event()
+
+        def store(frame):
+            frames.append(frame.copy())
+            arrived.set()
+
+        source = ["videotestsrc", "pattern=white", "!",
+                  "video/x-raw,width={},height={},pixel-aspect-ratio=1/1".format(*source_size)]
+        capture = linux_capture.Capture(
+            lambda fd: [shutil.which("gst-launch-1.0"), "-q",
+                        *linux_capture.pipeline(source, width, height, fd,
+                                                keep_aspect=keep_aspect)],
+            width, height, store_frame=store, capture_failed=errors.append,
+            capture_closed=lambda: None, stop_event=threading.Event())
+        self.addCleanup(capture.stop)
+        capture.start()
+        arrived.wait(20)
+        capture.stop()
+        if not frames:
+            if "no element" in str(errors):
+                self.skipTest(f"GStreamer lacks a plugin: {errors[0]}")
+            self.fail(f"The pipeline delivered no frame: {errors}")
+        return frames[0]
+
+    def test_another_shape_gets_borders_instead_of_a_stretch(self):
+        frame = self.frame((320, 200), (320, 180), keep_aspect=True)  # 16:10 into 16:9
+        self.assertEqual(frame.shape, (180, 320, 3))
+        lit = frame.min(axis=2) > 200
+        columns = np.flatnonzero(lit.all(axis=0))
+        # 180 rows of a 16:10 picture are 288 columns wide, centred in 320.
+        self.assertEqual((columns[0], columns[-1]), (16, 303))
+        self.assertTrue((frame[:, :16].max(axis=(0, 2)) < 50).all())
+        self.assertTrue((frame[:, 304:].max(axis=(0, 2)) < 50).all())
+
+    def test_the_same_shape_fills_the_frame(self):
+        frame = self.frame((640, 360), (320, 180), keep_aspect=True)
+        self.assertTrue((frame.min(axis=2) > 200).all())
+
+    def test_an_exact_size_region_is_passed_through(self):
+        frame = self.frame((321, 181), (321, 181), keep_aspect=False)  # padded rows
+        self.assertEqual(frame.shape, (181, 321, 3))
+        self.assertTrue((frame.min(axis=2) > 200).all())
+
+
 class TestServer:
     """A throwaway Xvfb server plus a client connection acting as window manager."""
 
-    def __init__(self):
+    def __init__(self, name=None):
         read_fd, write_fd = os.pipe()
         self.process = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+            ["Xvfb", *([name] if name else []), "-displayfd", str(write_fd),
+             "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
             pass_fds=(write_fd,), stderr=subprocess.DEVNULL)
         os.close(write_fd)
         with os.fdopen(read_fd) as stream:
@@ -601,12 +770,18 @@ class TestServer:
         lib.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         self.display = lib.XOpenDisplay(self.name.encode())
         self.root = lib.XDefaultRootWindow(self.display)
+        # Where libX11 can outlive its server, this connection can be closed
+        # after the server was killed, too.
+        self.survives_loss = hasattr(lib, "XSetIOErrorExitHandler")
+        if self.survives_loss:
+            lib.XSetIOErrorExitHandler(self.display, linux_x11._on_io_exit, None)
 
     def atom(self, name):
         return self.lib.XInternAtom(self.display, name.encode(), False)
 
-    def window(self, pid=None, title=None):
-        window = self.lib.XCreateSimpleWindow(self.display, self.root, 0, 0, 64, 64, 0, 0, 0)
+    def window(self, pid=None, title=None, background=0):
+        window = self.lib.XCreateSimpleWindow(self.display, self.root, 0, 0, 64, 64, 0, 0,
+                                              background)
         if pid is not None:
             self.set_numbers(window, "_NET_WM_PID", 6, [pid])
         if title is not None:
@@ -638,8 +813,12 @@ class TestServer:
         self.lib.XSync(self.display, False)
 
     def stop(self):
-        if self.process.poll() is None:
+        running = self.process.poll() is None
+        if self.display and (running or self.survives_loss):
             self.lib.XCloseDisplay(self.display)
+            linux_x11._lost.discard(self.display)
+        self.display = None
+        if running:
             self.process.terminate()
         self.process.wait()
 
@@ -654,12 +833,19 @@ class X11Tests(unittest.TestCase):
         self.addCleanup(self.server.stop)
         for patcher in (patch.dict(os.environ, {"DISPLAY": self.server.name}),
                         patch.object(linux_desktop, "_display", None),
-                        patch.object(linux_desktop, "_display_opened", False)):
+                        patch.object(linux_desktop, "_display_retry_at", 0.0)):
             patcher.start()
             self.addCleanup(patcher.stop)
         os.environ.pop(linux_desktop.ALLOW_UNTRACKED_FOCUS, None)
-        self.addCleanup(lambda: linux_desktop._display and linux_desktop._display.close())
+        self.addCleanup(linux_desktop.close_display)
         silence_stdout(self)
+
+    def restart_server(self):
+        """Kill the X server and start a new one under the same display name."""
+        self.server.process.kill()
+        self.server.stop()
+        self.server = TestServer(self.server.name)
+        self.addCleanup(self.server.stop)
 
     def test_foreground_window_is_adopted_with_its_process(self):
         game = self.server.window(pid=4242, title="Cyberpunk 2077 – Spiel")
@@ -768,6 +954,37 @@ class X11Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "out of range"):
             linux_capture._x11_monitor(2)
 
+    @unittest.skipUnless(shutil.which("gst-launch-1.0"), "Requires GStreamer")
+    def test_the_x_server_is_captured_at_the_monitor_size(self):
+        self.server.window(background=0xFFFFFF)  # 64x64 in the top-left corner
+        frames, errors = [], []
+        arrived = threading.Event()
+
+        def store(frame):
+            frames.append(frame.copy())
+            arrived.set()
+
+        with patch.dict(os.environ):
+            for name in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
+                os.environ.pop(name, None)
+            try:
+                control = linux_capture.start_capture(
+                    1, store_frame=store, capture_failed=errors.append,
+                    capture_closed=lambda: None, stop_event=threading.Event())
+            except RuntimeError as exc:
+                if "no element" in str(exc):
+                    self.skipTest(f"GStreamer lacks a plugin: {exc}")
+                raise
+            self.addCleanup(control.stop)
+            self.assertTrue(arrived.wait(20), errors)
+            control.stop()
+        frame = frames[-1]
+        self.assertEqual(frame.shape, (720, 1280, 3))
+        self.assertTrue((frame[8:56, 8:56] > 200).all())  # the window, unscaled
+        self.assertTrue((frame[100:340, 100:620] < 50).all())  # the empty root window
+        # The pointer rests in the middle of the screen and is part of the picture.
+        self.assertTrue((frame[340:380, 620:660] > 50).any())
+
     def test_a_lost_server_is_an_error_not_an_exit(self):
         if not hasattr(linux_x11._xlib(), "XSetIOErrorExitHandler"):
             self.skipTest("libX11 older than 1.8 exits the process")
@@ -777,6 +994,78 @@ class X11Tests(unittest.TestCase):
         self.server.process.wait()
         with self.assertRaisesRegex(RuntimeError, "Lost the connection"):
             linux_desktop.foreground_window()
+        # With no server left, focus reads as lost instead of failing again.
+        self.assertIsNone(linux_desktop.foreground_window())
+        self.assertFalse(linux_desktop.window_exists(window))
+
+    def test_a_lost_connection_is_closed_and_replaced(self):
+        if not hasattr(linux_x11._xlib(), "XSetIOErrorExitHandler"):
+            self.skipTest("libX11 older than 1.8 exits the process")
+        self.assertIsNone(linux_desktop.foreground_window())
+        lost = linux_desktop._display
+        descriptors = len(os.listdir("/proc/self/fd"))
+        self.restart_server()
+        with self.assertRaisesRegex(RuntimeError, "Lost the connection"):
+            linux_desktop.foreground_window()
+        game = self.server.window(pid=7, title="Game")
+        self.server.manage([game], active=game)
+        self.assertEqual(linux_desktop.foreground_game_window(), (game, 7))
+        self.assertIsNot(linux_desktop._display, lost)
+        self.assertFalse(lost.connected)
+        # The dead connection's socket was closed, not left behind.
+        self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
+        self.assertEqual(linux_x11._lost, set())
+
+    def test_connecting_is_not_retried_on_every_call(self):
+        self.server.process.kill()
+        self.server.process.wait()
+        with patch.object(linux_x11, "open_display", return_value=None) as connect:
+            for _ in range(5):
+                self.assertIsNone(linux_desktop.foreground_window())
+            self.assertEqual(connect.call_count, 1)
+            with patch.object(linux_desktop, "_display_retry_at", 0.0):
+                self.assertIsNone(linux_desktop.foreground_window())
+            self.assertEqual(connect.call_count, 2)
+
+    def test_the_shared_connection_is_closed_and_opened_again_on_demand(self):
+        game = self.server.window(pid=7)
+        self.server.manage([game], active=game)
+        self.assertEqual(linux_desktop.foreground_window(), game)
+        display = linux_desktop._display
+        linux_desktop.close_display()
+        linux_desktop.close_display()  # idempotent
+        self.assertIsNone(linux_desktop._display)
+        self.assertFalse(display.connected)
+        with self.assertRaisesRegex(RuntimeError, "is closed"):
+            display.active_window()  # a stale reference fails cleanly
+        with self.assertRaisesRegex(RuntimeError, "is closed"):
+            display.activate(game)
+        self.assertEqual(linux_desktop.foreground_window(), game)
+        self.assertIsNot(linux_desktop._display, display)
+
+    def test_the_stop_chord_reader_reconnects_to_a_new_server(self):
+        if not hasattr(linux_x11._xlib(), "XSetIOErrorExitHandler"):
+            self.skipTest("libX11 older than 1.8 exits the process")
+        try:
+            xtest = ctypes.CDLL("libXtst.so.6")
+        except OSError:
+            self.skipTest("libXtst is not installed")
+        xtest.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int,
+                                            ctypes.c_ulong]
+        with patch.object(linux_input, "open_keyboards", return_value=[]):
+            pressed, close = linux_desktop.stop_chord_reader()
+        self.addCleanup(close)
+        self.assertFalse(pressed())
+        self.restart_server()
+        with patch.object(linux_desktop, "X11_RETRY_SECONDS", 0):
+            self.assertFalse(pressed())  # notices the loss
+            for code in (29, 88):  # left Ctrl + F12 on the new server
+                xtest.XTestFakeKeyEvent(self.server.display, code + 8, True, 0)
+            self.server.sync()
+            self.assertTrue(pressed())
+            close()
+            self.assertFalse(pressed())  # closed for good: no new connection
+        self.assertEqual(linux_x11._lost, set())
 
 
 class FakeDesktop:
@@ -791,7 +1080,7 @@ class FakeDesktop:
         self.grant_activation = True
         self.capslock = False
         self.activations = []
-        self.inputs_open = self.captures_stopped = 0
+        self.inputs_open = self.captures_stopped = self.displays_closed = 0
         self.store_frame = None
 
     def open_input(self):
@@ -799,6 +1088,9 @@ class FakeDesktop:
 
     def close_input(self):
         self.inputs_open -= 1
+
+    def close_display(self):
+        self.displays_closed += 1
 
     def start_capture(self, monitor_index, *, store_frame, capture_failed, capture_closed,
                       stop_event):
@@ -966,6 +1258,14 @@ class GameEnvTests(unittest.TestCase):
         self.assertEqual(self.desktop.inputs_open, 1)
         env.close()
         self.assertEqual((self.desktop.inputs_open, self.desktop.captures_stopped), (0, 1))
+        self.assertEqual(self.desktop.displays_closed, 1)
+
+    def test_close_releases_the_display_even_if_the_input_device_fails(self):
+        env = self.make_env()
+        with patch.object(self.desktop, "close_input", side_effect=OSError("device gone")):
+            with self.assertRaisesRegex(OSError, "device gone"):
+                env.close()
+        self.assertEqual((self.desktop.captures_stopped, self.desktop.displays_closed), (1, 1))
 
 
 @unittest.skipUnless(LINUX, "Linux backend")
@@ -986,6 +1286,62 @@ class StopControllerTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     stop.check()
         self.assertEqual(state["closed"], 1)
+
+    def controller(self, pressed, closed):
+        desktop = type("Desktop", (), {
+            "stop_chord_reader": staticmethod(lambda: (pressed, lambda: closed.append(True)))})
+        patcher = patch.object(stop_hotkey, "platform_modules", return_value=(desktop, None))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return stop_hotkey.StopController()
+
+    def test_the_reader_is_released_without_a_hotkey_press(self):
+        closed = []
+        with self.controller(lambda: False, closed):
+            self.assertEqual(closed, [])
+        self.assertEqual(closed, [True])
+
+    def test_a_poll_that_outlasts_the_exit_still_releases_the_reader(self):
+        polling, release, closed = threading.Event(), threading.Event(), []
+
+        def pressed():
+            polling.set()
+            release.wait(10)  # e.g. an X server that stopped answering
+            return False
+
+        controller = self.controller(pressed, closed)
+        with patch.object(stop_hotkey, "JOIN_SECONDS", 0.05):
+            with controller:
+                self.assertTrue(polling.wait(5))
+        self.assertTrue(controller.thread.is_alive())
+        self.assertEqual(closed, [])  # never closed under a poll that still runs
+        release.set()
+        controller.thread.join(10)
+        self.assertFalse(controller.thread.is_alive())
+        self.assertEqual(closed, [True])
+
+    def test_a_failing_reader_stops_the_run_and_is_released(self):
+        closed, reported = [], []
+
+        def pressed():
+            raise OSError("keyboard device vanished")
+
+        with patch.object(threading, "excepthook", reported.append):
+            with self.controller(pressed, closed) as stop:
+                self.assertTrue(stop.event.wait(5))
+                with self.assertRaises(KeyboardInterrupt):
+                    stop.check()
+        self.assertEqual(closed, [True])
+        self.assertEqual([report.exc_type for report in reported], [OSError])
+
+    def test_a_watcher_that_cannot_start_releases_the_reader(self):
+        closed = []
+        controller = self.controller(lambda: False, closed)
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            with self.assertRaisesRegex(RuntimeError, "no threads"):
+                controller.__enter__()
+        self.assertEqual(closed, [True])
+        controller.__exit__(None, None, None)  # nothing left to wait for
 
 
 if __name__ == "__main__":

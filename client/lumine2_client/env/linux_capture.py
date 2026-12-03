@@ -25,6 +25,7 @@ CAPTURE_FPS = 60  # upper bound; the model samples at 5 Hz and wants the newest 
 X11_CAPTURE_FPS = 30  # the X server is polled, which costs more than compositor frames
 DEFAULT_SIZE = (1920, 1080)
 FIRST_FRAME_SECONDS = 10
+STOP_SECONDS = 2  # for the pipeline to exit, and again for the reader to finish
 CONSENT_TIMEOUT_SECONDS = 120
 SETUP_HELP = ("Check that GStreamer (gst-launch-1.0, base and good plugins) and its PipeWire "
               "plugin are installed; see client/docs/INSTALL.md (Linux).")
@@ -50,16 +51,29 @@ def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed,
                   "screen-sharing dialog.", flush=True)
         connection, pipewire_fd, node_id, size = open_portal_stream(stop_event)
         inherited = (pipewire_fd,)
-        width, height = size or DEFAULT_SIZE
+        if size is None:
+            size = DEFAULT_SIZE
+            print("Note: the desktop portal did not report the monitor size. Frames are fitted "
+                  f"into {size[0]}x{size[1]}; a monitor of another shape gets black borders "
+                  "and is not stretched.", flush=True)
+        width, height = size
         source = ["pipewiresrc", f"fd={pipewire_fd}", f"path={node_id}", "do-timestamp=true"]
+        # The stream is in physical pixels and the reported size may be a
+        # logical or assumed one, so the picture is fitted, never stretched.
+        keep_aspect = True
     else:
         x, y, width, height = _x11_monitor(monitor_index)
         source = ["ximagesrc", f"display-name={os.environ['DISPLAY']}", "use-damage=false",
                   "show-pointer=true", f"startx={x}", f"starty={y}",
                   f"endx={x + width - 1}", f"endy={y + height - 1}",
                   "!", f"video/x-raw,framerate={X11_CAPTURE_FPS}/1"]
+        # The region is read at exactly its size. ximagesrc derives a pixel
+        # aspect ratio from the screen's physical size, which must not turn
+        # into borders here.
+        keep_aspect = False
     capture = Capture(
-        lambda output_fd: [launcher, "-q", *pipeline(source, width, height, output_fd)],
+        lambda output_fd: [launcher, "-q", *pipeline(source, width, height, output_fd,
+                                                     keep_aspect=keep_aspect)],
         width, height, store_frame=store_frame, capture_failed=capture_failed,
         capture_closed=capture_closed, stop_event=stop_event, inherited_fds=inherited,
         on_stop=connection.close if connection is not None else None)
@@ -72,22 +86,29 @@ def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed,
     return capture
 
 
-def pipeline(source, width, height, output_fd):
+def pipeline(source, width, height, output_fd, *, keep_aspect):
     """gst-launch arguments from a source to fixed-size BGR frames on output_fd.
 
-    The frame size must be known to split the byte stream, so the monitor is
-    scaled to its reported size; at 100% display scaling that changes nothing.
+    The frame size must be known to split the byte stream, so the picture is
+    scaled to width x height; at 100% display scaling that changes nothing.
+    With keep_aspect a picture of another shape is fitted inside the frame and
+    padded with black borders. That needs square output pixels: otherwise the
+    scaler keeps the shape by declaring a pixel aspect ratio, which is a
+    stretched picture in the raw bytes read here.
     The pipeline has no rate limit of its own: Capture reads at most
     CAPTURE_FPS frames a second, fdsink blocks in between, and the leaky queue
     ahead of the conversion then keeps only the newest frame. No frame is ever
     repeated, so a stalled capture looks stale to the caller.
     """
+    caps = f"video/x-raw,format=BGR,width={width},height={height}"
+    if keep_aspect:
+        caps += ",pixel-aspect-ratio=1/1"
     return [*source,
             "!", "queue", "max-size-buffers=1", "max-size-bytes=0", "max-size-time=0",
             "leaky=downstream",
-            "!", "videoscale", "add-borders=false",
+            "!", "videoscale", f"add-borders={'true' if keep_aspect else 'false'}",
             "!", "videoconvert",
-            "!", f"video/x-raw,format=BGR,width={width},height={height}",
+            "!", caps,
             "!", "fdsink", f"fd={output_fd}", "sync=false"]
 
 
@@ -148,9 +169,14 @@ class Capture:
             for fd in self._inherited_fds:
                 os.close(fd)
             self._inherited_fds = ()
-        self._thread = threading.Thread(target=self._read, args=(read_fd,),
-                                        name="general-game-capture", daemon=True)
-        self._thread.start()
+        thread = threading.Thread(target=self._read, args=(read_fd,),
+                                  name="general-game-capture", daemon=True)
+        try:
+            thread.start()
+        except BaseException:
+            os.close(read_fd)
+            raise
+        self._thread = thread
 
     def wait_for_first_frame(self):
         """Fail now, with the pipeline's own error, rather than after the countdown."""
@@ -189,6 +215,10 @@ class Capture:
         except Exception as exc:
             self.failure = exc
             self._capture_failed(exc)
+        finally:
+            # Closed by the thread that reads it, so stop() cannot leak the
+            # file by giving up on a reader that is still busy.
+            self._errors.close()
 
     def _ended(self):
         try:
@@ -211,18 +241,18 @@ class Capture:
             if self._process is not None and self._process.poll() is None:
                 self._process.terminate()
                 try:
-                    self._process.wait(timeout=2)
+                    self._process.wait(timeout=STOP_SECONDS)
                 except subprocess.TimeoutExpired:
                     self._process.kill()
                     self._process.wait()
             if self._thread is not None:
-                self._thread.join(timeout=2)
+                self._thread.join(timeout=STOP_SECONDS)
         finally:
             for fd in self._inherited_fds:
                 os.close(fd)
             self._inherited_fds = ()
-            if self._errors is not None and (self._thread is None or not self._thread.is_alive()):
-                self._errors.close()
+            if self._errors is not None and self._thread is None:
+                self._errors.close()  # the reader thread, which closes it otherwise, never ran
             if self._on_stop is not None:
                 self._on_stop, on_stop = None, self._on_stop
                 on_stop()

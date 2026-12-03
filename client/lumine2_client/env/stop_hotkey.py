@@ -5,26 +5,43 @@ import threading
 
 from lumine2_client.env import platform_modules
 
+JOIN_SECONDS = 1  # how long leaving the controller waits for the watcher thread
+
 
 class StopController:
     def __init__(self):
         self.event = threading.Event()
         self.closed = threading.Event()
         self.thread = None
-        self._close_chord_reader = None
 
     def __enter__(self):
         desktop, _ = platform_modules()
-        chord_pressed, self._close_chord_reader = desktop.stop_chord_reader()
+        chord_pressed, close_chord_reader = desktop.stop_chord_reader()
 
         def watch():
-            while not self.closed.wait(0.01):
-                if chord_pressed():
-                    self.event.set()
-                    return
+            # The thread that polls the reader also closes it, so its keyboard
+            # devices and X connection are released even when __exit__ gives
+            # up waiting for a poll that hangs.
+            try:
+                while not self.closed.wait(0.01):
+                    if chord_pressed():
+                        self.event.set()
+                        return
+            except BaseException:
+                # Without the hotkey the run could no longer be stopped from
+                # inside the game, so a failing reader stops it.
+                self.event.set()
+                raise
+            finally:
+                close_chord_reader()
 
         self.thread = threading.Thread(target=watch, name="general-game-stop", daemon=True)
-        self.thread.start()
+        try:
+            self.thread.start()
+        except BaseException:
+            self.thread = None
+            close_chord_reader()
+            raise
         return self
 
     def check(self):
@@ -61,7 +78,4 @@ class StopController:
     def __exit__(self, *_):
         self.closed.set()
         if self.thread:
-            self.thread.join(timeout=1)
-        if self._close_chord_reader and not (self.thread and self.thread.is_alive()):
-            self._close_chord_reader()
-            self._close_chord_reader = None
+            self.thread.join(timeout=JOIN_SECONDS)

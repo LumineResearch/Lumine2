@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 
 from lumine2_client.env import linux_capture, linux_input, linux_x11
 
@@ -18,17 +19,41 @@ from lumine2_client.env import linux_capture, linux_input, linux_x11
 CAPTURE_BEFORE_COUNTDOWN = True
 ALLOW_UNTRACKED_FOCUS = "LUMINE_ALLOW_UNTRACKED_FOCUS"
 
+# A lost X server may come back (a compositor restarts XWayland on demand), but
+# connecting must not be retried on every focus poll.
+X11_RETRY_SECONDS = 2.0
+
 _display = None
-_display_opened = False
+_display_retry_at = 0.0
 _display_lock = threading.Lock()
 
 
 def _x11():
-    global _display, _display_opened
+    """The shared X connection, or None while no X server is reachable.
+
+    A connection that was lost is closed and replaced, so one X server restart
+    does not disable focus tracking for the rest of the process.
+    """
+    global _display, _display_retry_at
     with _display_lock:
-        if not _display_opened:
-            _display, _display_opened = linux_x11.open_display(), True
+        if _display is not None and not _display.connected:
+            _display.close()
+            _display = None
+            _display_retry_at = 0.0
+        if _display is None and time.monotonic() >= _display_retry_at:
+            _display = linux_x11.open_display()
+            _display_retry_at = time.monotonic() + X11_RETRY_SECONDS
         return _display
+
+
+def close_display():
+    """Close the shared X connection; a later call opens a new one."""
+    global _display, _display_retry_at
+    with _display_lock:
+        display, _display = _display, None
+        _display_retry_at = 0.0
+    if display is not None:
+        display.close()
 
 
 def open_input():
@@ -210,6 +235,7 @@ def stop_chord_reader():
     """
     keyboards = linux_input.open_keyboards()
     display = linux_x11.open_display()  # a connection of its own for the watcher thread
+    retry_at = 0.0
     if keyboards:
         print(f"Ctrl+F12 is read from {len(keyboards)} keyboard device(s) and works in "
               "every window.", flush=True)
@@ -221,21 +247,28 @@ def stop_chord_reader():
               "Stop with Ctrl+C in this terminal.", flush=True)
 
     def pressed():
-        nonlocal display
+        nonlocal display, retry_at
         if keyboards and linux_input.stop_chord_pressed(keyboards):
             return True
+        if display is None and time.monotonic() >= retry_at:
+            retry_at = time.monotonic() + X11_RETRY_SECONDS
+            display = linux_x11.open_display()
         if display is not None:
             try:
                 return display.stop_chord_pressed()
-            except RuntimeError:  # the X server went away
+            except RuntimeError:  # the X server went away; it is retried above
                 display.close()
                 display = None
+                retry_at = time.monotonic() + X11_RETRY_SECONDS
         return False
 
     def close():
+        nonlocal display, retry_at
+        retry_at = float("inf")  # a later poll must not connect again
         while keyboards:
             os.close(keyboards.pop())
         if display is not None:
             display.close()
+            display = None
 
     return pressed, close

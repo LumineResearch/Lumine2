@@ -14,6 +14,10 @@ def close_input():
     pass
 
 
+def close_display():
+    """Win32 window calls hold no connection."""
+
+
 def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed, stop_event=None):
     from windows_capture import WindowsCapture, Frame, InternalCaptureControl
     capture = WindowsCapture(cursor_capture=True, monitor_index=monitor_index)
