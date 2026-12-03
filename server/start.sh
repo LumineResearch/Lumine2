@@ -49,6 +49,29 @@ if [[ -f "$APP_DIR/.install-cache/launch.env" ]]; then
         export PATH="$CUDA_HOME/bin:$PATH"
         export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
+    if [[ -n "${LUMINE_VENV_DIR:-}" && -z "${VENV_DIR:-}" ]]; then
+        export VENV_DIR="$LUMINE_VENV_DIR"
+    fi
+    if [[ -n "${LUMINE_ROCM_PATH:-}" ]]; then
+        export ROCM_PATH="${ROCM_PATH:-$LUMINE_ROCM_PATH}"
+        export PATH="$ROCM_PATH/bin:$PATH"
+        export LD_LIBRARY_PATH="$ROCM_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+    if [[ -n "${LUMINE_HSA_ENABLE_DXG_DETECTION:-}" ]]; then
+        export HSA_ENABLE_DXG_DETECTION="${HSA_ENABLE_DXG_DETECTION:-$LUMINE_HSA_ENABLE_DXG_DETECTION}"
+    fi
+    if [[ -n "${LUMINE_HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
+        export HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-$LUMINE_HSA_OVERRIDE_GFX_VERSION}"
+    fi
+    if [[ -n "${LUMINE_ROCPROFILER_REGISTER_ENABLED:-}" ]]; then
+        export ROCPROFILER_REGISTER_ENABLED="${ROCPROFILER_REGISTER_ENABLED:-$LUMINE_ROCPROFILER_REGISTER_ENABLED}"
+    fi
+    if [[ -n "${LUMINE_TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL:-}" ]]; then
+        export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL="${TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL:-$LUMINE_TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL}"
+    fi
+    if [[ -n "${LUMINE_CC:-}" ]]; then
+        export CC="${CC:-$LUMINE_CC}"
+    fi
 fi
 if [[ -z "${PYTHON_BIN:-}" ]]; then
     if [[ -x "${VENV_DIR:-$APP_DIR/.venv}/bin/python" ]]; then

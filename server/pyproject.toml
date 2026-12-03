@@ -9,7 +9,7 @@ description = "SASH: real-time serving engine for Qwen3.5 action/reasoning model
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 # Validated on SM120 (RTX 5090) with CUDA 13.0. Install a CUDA build of torch and
 # torchvision first; flash-attn and causal-conv1d compile against it, so install
 # this package with `pip install --no-build-isolation -e .` (see docs/INSTALL.md).

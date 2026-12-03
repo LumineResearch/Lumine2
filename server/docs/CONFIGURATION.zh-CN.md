@@ -200,7 +200,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 ## C. 采样
 
-分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。
+分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。
 
 ### 常用参数
 
@@ -512,7 +512,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）、fa2（其他 NVIDIA GPU）或 sdpa（AMD ROCm /<wbr> 通用）。默认在 ROCm 上使用 sdpa，在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。</td>
     </tr>
   </tbody>
 </table>

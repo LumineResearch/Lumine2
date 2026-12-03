@@ -137,6 +137,7 @@ class ArchProfileTests(unittest.TestCase):
             prof.use_fast_accum = False  # type: ignore[misc]
 
         with (
+            patch.object(ap, "is_rocm_gpu", return_value=False),
             patch.object(ap, "get_device_capability_cached", return_value=(12, 0)),
             patch.object(ap, "get_sm_count_cached", return_value=170),
             patch.dict("os.environ", {"VIT_FP8_OPT": "1"}, clear=False),
@@ -145,6 +146,22 @@ class ArchProfileTests(unittest.TestCase):
             self.assertEqual(p120.arch_name, "sm120")
             self.assertTrue(p120.vit_fp8_opt)
             self.assertEqual(p120.vit_attn_mode, "fa_varlen")
+
+    def test_rocm_rdna3_defaults(self):
+        prof = ap.resolve_arch_profile((11, 0), sm_count=48, kv_heads=4, env={}, is_rocm=True)
+        self.assertEqual(prof.arch_name, "rocm")
+        self.assertTrue(prof.is_rocm)
+        self.assertFalse(prof.is_sm90)
+        self.assertFalse(prof.is_sm120)
+        self.assertFalse(prof.supports_fp8_mm)
+        self.assertFalse(prof.use_fast_accum)
+        self.assertEqual(prof.kv_backend_kind, "paged_fp8")
+        self.assertFalse(prof.unified_decode_graph)
+        self.assertFalse(prof.fused_fp8_decode)
+        self.assertFalse(prof.vit_fp8_opt)
+        backend = make_kv_backend(prof, q_heads=16, kv_heads=4, head_dim=256, dtype=torch.bfloat16)
+        self.assertIsInstance(backend, PagedFP8Backend)
+        self.assertFalse(backend.uses_sm120_prefill)
 
 
 if __name__ == "__main__":

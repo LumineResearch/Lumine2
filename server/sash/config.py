@@ -169,8 +169,10 @@ SETTINGS: tuple[Setting, ...] = (
        "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
        choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.",
-       "预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
+       "Prefill attention: fa3 (Hopper), fa2 (other NVIDIA GPUs), or sdpa (AMD ROCm / portable). "
+       "Default: sdpa on ROCm, fa3 on SM90, fa2 elsewhere.",
+       "预填充注意力后端，可选 fa3（Hopper）、fa2（其他 NVIDIA GPU）或 sdpa（AMD ROCm / 通用）。"
+       "默认在 ROCm 上使用 sdpa，在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
     _s("SM90_FA3_KV", "bool", "1", HARDWARE,
        "SM90: contiguous FP8 KV cache with FA3 prefill.",
        "在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。", advanced=True),
@@ -301,9 +303,11 @@ def validate(environ=None) -> None:
 # ── defaults ─────────────────────────────────────────────────────────────────
 
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper, so it cannot be the default everywhere."""
+    """FA3 only builds for Hopper; ROCm defaults to portable SDPA + Triton attention."""
     try:
         import torch
+        if getattr(torch.version, "hip", None) is not None:
+            return "sdpa"
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
             return "fa2"
     except Exception:

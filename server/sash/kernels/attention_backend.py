@@ -22,5 +22,7 @@ if ATTENTION_BACKEND == "fa3":
         ) from exc
 elif ATTENTION_BACKEND == "fa2":
     from flash_attn import flash_attn_func, flash_attn_with_kvcache
+elif ATTENTION_BACKEND == "sdpa":
+    from sash.kernels.sdpa_attn import flash_attn_func, flash_attn_with_kvcache
 else:
-    raise ValueError(f"Unsupported ATTENTION_BACKEND={ATTENTION_BACKEND!r}; use fa2 or fa3")
+    raise ValueError(f"Unsupported ATTENTION_BACKEND={ATTENTION_BACKEND!r}; use fa2, fa3, or sdpa")
