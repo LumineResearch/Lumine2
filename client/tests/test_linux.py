@@ -678,6 +678,46 @@ class WindowNameFallbackTests(unittest.TestCase):
         self.assertEqual(self.find(display, "game", [process]), [(7, 12)])
 
 
+@unittest.skipUnless(LINUX, "Linux backend")
+class FocusIdentityTests(unittest.TestCase):
+    """An empty compositor focus proxy must not be adopted as the game."""
+
+    class Display:
+        def __init__(self, window, pid=None, title="", classes=()):
+            self.window, self.pid, self.title, self.classes = window, pid, title, classes
+
+        def active_window(self):
+            return self.window
+
+        def window_pid(self, window):
+            return self.pid
+
+        def window_title(self, window):
+            return self.title
+
+        def window_class(self, window):
+            return self.classes
+
+    def check(self, display):
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.dict(os.environ, {linux_desktop.ALLOW_UNTRACKED_FOCUS: "0"}):
+            return linux_desktop.foreground_game_window()
+
+    def test_an_empty_focus_proxy_is_not_adopted(self):
+        with self.assertRaisesRegex(RuntimeError, "cannot be tracked"):
+            self.check(self.Display(0x200000))
+
+    def test_a_window_with_a_title_is_adopted(self):
+        self.assertEqual(self.check(self.Display(0x1800002, title="glxgears")),
+                         (0x1800002, None))
+
+    def test_the_untracked_opt_in_still_allows_the_proxy(self):
+        display = self.Display(0x200000)
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.dict(os.environ, {linux_desktop.ALLOW_UNTRACKED_FOCUS: "1"}):
+            self.assertEqual(linux_desktop.foreground_game_window(), (None, None))
+
+
 @unittest.skipUnless(LINUX and shutil.which("gst-launch-1.0"), "Requires Linux and GStreamer")
 class GStreamerTests(unittest.TestCase):
     """The real pipeline, fed by a test source instead of a screen."""

@@ -77,18 +77,30 @@ def foreground_game_window():
     """Adopt the focused window as the game; return (window, pid)."""
     display = _x11()
     window = display.active_window() if display is not None else None
-    if window:
+    if window and _identifies_app_window(display, window):
         return window, display.window_pid(window)
     if os.environ.get(ALLOW_UNTRACKED_FOCUS) == "1":
         print("WARNING: focus tracking is off. Input is NOT paused when another window comes "
               "to the front; keep the game focused and stay ready to stop.", flush=True)
         return None, None
     raise RuntimeError(
-        "The focused window is not an X11/XWayland window, so its focus cannot be tracked. "
+        "The focused window is not a usable X11/XWayland application window (no title, "
+        "WM_CLASS or _NET_WM_PID), so its focus cannot be tracked. "
         "Switch to the game during the countdown. A native Wayland window (including a nested "
         "gamescope) cannot be tracked at all, and input would keep going to whatever window is "
         "in front: run the game through XWayland (the Proton default), or set "
         f"{ALLOW_UNTRACKED_FOCUS}=1 to continue without focus tracking under supervision.")
+
+
+def _identifies_app_window(display, window):
+    """Reject internal compositor windows (focus proxies) without any app identity.
+
+    KWin can report a native Wayland window through an empty proxy window with
+    no title, WM_CLASS or _NET_WM_PID. Adopting that proxy would disable the
+    focus check without naming the window it really controls.
+    """
+    return bool(display.window_pid(window) or display.window_title(window)
+                or display.window_class(window))
 
 
 def window_exists(window):
