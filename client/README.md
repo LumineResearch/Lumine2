@@ -115,7 +115,8 @@ client/
 ├── docs/             Installation and configuration
 ├── tests/            Package and installer tests
 ├── run.py            Python command-line entry
-└── gui.py            Control panel entry
+├── gui.py            Control panel entry
+└── start-lumine2-gui.sh  Control panel launcher (Linux)
 ```
 
 Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules; `env/__init__.py` selects the Windows or Linux backend. `game_env.py` includes the high-precision `ActionTimer`.

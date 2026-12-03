@@ -105,7 +105,7 @@
   </tbody>
 </table>
 
-优先级：命令行参数（`--instruction`、`--process-name`）> `games.<游戏>` > 顶层。`games` 可以省略；它的键必须与 `prompts/games/` 下的文件名完全一致（不含 `.txt`，`_cn` / `_en` 后缀也要一致，中英文版为独立条目）。名字对不上时只打印警告，该游戏使用顶层默认值。
+优先级：命令行参数（`--instruction`、`--process-name`、`--window-id`、`--manual-focus`）> `games.<游戏>` > 顶层。后三个参数最多使用一个。`games` 可以省略；它的键必须与 `prompts/games/` 下的文件名完全一致（不含 `.txt`，`_cn` / `_en` 后缀也要一致，中英文版为独立条目）。名字对不上时只打印警告，该游戏使用顶层默认值。
 
 `process_name` 是任务管理器“详细信息”里的 exe 名，同一游戏的不同版本可能不同，例如原神国服为 `YuanShen.exe`、国际服为 `GenshinImpact.exe`。填写后游戏必须已经打开，否则启动时报错找不到窗口。在 Linux 上，Proton/Wine 游戏沿用同一个 Windows exe 名，原生游戏则填写其二进制文件名，见 [Linux 说明](INSTALL.zh-CN.md#linux)。示例：
 
@@ -154,6 +154,16 @@
       <td valign="top" style="overflow-wrap: anywhere;">使用 <code>config.json</code>；都没有时手动切回游戏</td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--window-id</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">要聚焦并控制的已打开游戏窗口的句柄：Linux 上为 X11 窗口 id，Windows 上为 HWND（尚未在 Windows 上测试），十进制或 <code>0x</code> 十六进制；此时忽略配置中的 <code>process_<wbr>name</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">未设置</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--manual-focus</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">控制启动等待结束时位于最前面的窗口；此时忽略配置中的 <code>process_<wbr>name</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--start-delay</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">启动后等待多少秒再开始控制游戏</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>5</code></td>
@@ -167,6 +177,11 @@
       <td valign="top" style="overflow-wrap: anywhere;"><code>--max-steps</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">最多推理次数，<code>0</code> 表示持续运行</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--stop-on-stdin-close</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">标准输入一关闭就停止，使启动客户端的程序（例如<a href="INSTALL.zh-CN.md#control-panel">控制面板</a>）在任何系统上都能停止它；需要同时指定 <code>--game</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>

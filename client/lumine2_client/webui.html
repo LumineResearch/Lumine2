@@ -10,7 +10,7 @@
   (function () {
     var theme = "system";
     try { theme = JSON.parse(localStorage.getItem("lumine2-panel") || "{}").theme || "system"; } catch (error) { /* default */ }
-    if (theme === "system") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
   })();
 </script>
@@ -303,6 +303,7 @@
 const token = new URLSearchParams(location.search).get("token") || "";
 const $ = (id) => document.getElementById(id);
 const STORE = "lumine2-panel";
+const TARGETS = ["window", "process", "manual"];  // ways to find the game window; the first is the default
 const STEP_LINE = /^\[[^\]]+\] Step: \d+,/;
 const LOG_LIMIT = 1500;
 // Setting names in validation errors, mapped to the labels shown on the page.
@@ -364,12 +365,23 @@ function remember() {
   try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (error) { /* settings just are not kept */ }
 }
 
+// What the browser kept may come from another version of the page or be edited
+// by hand. Only values of the expected kind are used, so that a bad one falls
+// back to its default instead of stopping the page while it starts.
 function restore() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(STORE) || "{}");
-    if (stored && typeof stored === "object") saved = { ...saved, ...stored };
-  } catch (error) { /* start from the defaults */ }
-  saved.instructions = saved.instructions || {}; saved.processNames = saved.processNames || {};
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(STORE) || "{}"); } catch (error) { /* start from the defaults */ }
+  const record = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
+  const text = (value) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
+  const texts = (value) => Object.fromEntries(Object.entries(record(value)).filter(([, entry]) => typeof entry === "string"));
+  stored = record(stored);
+  saved = {
+    game: text(stored.game), target: TARGETS.includes(stored.target) ? stored.target : TARGETS[0],
+    server: text(stored.server), delay: text(stored.delay), steps: text(stored.steps), monitor: text(stored.monitor),
+    modelName: text(stored.modelName), timeout: text(stored.timeout), tokens: text(stored.tokens),
+    showSteps: stored.showSteps !== false, lang: text(stored.lang), theme: text(stored.theme),
+    instructions: texts(stored.instructions), processNames: texts(stored.processNames),
+  };
 }
 
 function applyTheme() {
@@ -584,7 +596,7 @@ async function start() {
   if (saved.modelName || saved.timeout || saved.tokens) $("model-options").open = true;
   const wayland = options.session === "wayland";
   $("monitor-field").hidden = wayland; $("session-note").hidden = !wayland;
-  (document.querySelector(`input[name="target"][value="${saved.target}"]`) || $("target-window")).checked = true;
+  $("target-" + saved.target).checked = true;  // restore() only lets one of TARGETS through
   showGame();
   applyLanguage();
   await loadWindows();

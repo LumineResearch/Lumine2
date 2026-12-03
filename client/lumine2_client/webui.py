@@ -7,8 +7,11 @@ which works the same on both systems and also stops it if the panel dies.
 
 A run hands keyboard and mouse to the model and sends the screen to the model
 server. Every request therefore needs the session token from the page address,
-and requests that name another host or origin are refused, so that neither
-another local user nor a website open in the same browser can start one.
+and requests that name another host or origin are refused, so that a website
+open in the same browser cannot start one. The token also keeps other users of
+the computer out, as long as they cannot see it: opening the browser passes the
+address on its command line, which other users may be able to read on a shared
+machine. --no-browser avoids that; the address is then only printed.
 """
 
 import argparse
@@ -16,6 +19,7 @@ from collections import deque
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 import math
 import os
@@ -107,17 +111,28 @@ class ClientRunner:
             # The open pipe on its standard input is what keeps the client running.
             process = subprocess.Popen(
                 [*self._command, *arguments], cwd=self._cwd,
-                env={**os.environ, **environment, "PYTHONUNBUFFERED": "1"},
+                env={**os.environ, **environment,
+                     **direct_loopback_environment(environment.get("MODEL_API_URL", ""),
+                                                   os.environ),
+                     "PYTHONUNBUFFERED": "1"},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 encoding="utf-8", errors="replace", **own_process_group())
-            self._process, self._stopping = process, False
+            reader = threading.Thread(target=self._read, args=(process,),
+                                      name="client-output", daemon=True)
+            try:
+                reader.start()
+            except BaseException:
+                # Nothing would read its output or notice its end: do not leave it running.
+                process.kill()
+                process.wait()
+                process.stdin.close()
+                process.stdout.close()
+                raise
+            self._process, self._stopping, self._reader = process, False, reader
             self.run += 1
             self.game, self.exit_code, self.steps, self.message = game, None, 0, ""
             self.started_at, self.ended_at = time.time(), None
             self._lines.clear()
-            self._reader = threading.Thread(target=self._read, args=(process,),
-                                            name="client-output", daemon=True)
-            self._reader.start()
 
     def _append(self, text):
         self._lines.append((self._next_line, text))
@@ -210,8 +225,14 @@ def model_settings():
 
 
 def check_server_url(url):
-    parts = urlsplit(url.strip()) if isinstance(url, str) else None
-    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
+    try:
+        parts = urlsplit(url.strip()) if isinstance(url, str) else None
+        usable = parts is not None and parts.scheme in ("http", "https") and bool(parts.hostname)
+        if usable:
+            parts.port  # raises for a port that is not a number in range
+    except ValueError:  # also for an unclosed IPv6 bracket
+        usable = False
+    if not usable:
         raise PanelError("server_url",
                          "The model server address must start with http:// or https://")
     return url.strip()
@@ -224,6 +245,46 @@ def health_url(server_url):
     return url + "/health"
 
 
+def is_loopback(url):
+    """Whether a URL names this computer: localhost or a loopback address."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def direct_loopback_environment(server_url, environment):
+    """Proxy exceptions that let the client reach a server on this computer directly.
+
+    A system or environment proxy cannot reach this computer's loopback
+    address, and the client's HTTP library only skips it for hosts listed in
+    no_proxy. The check below skips it too, so both see the same server.
+    """
+    if not is_loopback(server_url):
+        return {}
+    listed = environment.get("no_proxy") or environment.get("NO_PROXY") or ""
+    hosts = [host.strip() for host in listed.split(",") if host.strip()]
+    for host in ("127.0.0.1", "localhost", "::1", urlsplit(server_url).hostname):
+        if host not in hosts:
+            hosts.append(host)
+    value = ",".join(hosts)
+    return {"no_proxy": value, "NO_PROXY": value}
+
+
+def open_url(address, timeout):
+    """Open a URL, without any proxy if it is on this computer."""
+    if is_loopback(address):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(address, timeout=timeout)
+    return urllib.request.urlopen(address, timeout=timeout)
+
+
 def check_server(server_url):
     """Ask the model server for its mode.
 
@@ -232,7 +293,7 @@ def check_server(server_url):
     """
     address = health_url(check_server_url(server_url))
     try:
-        with urllib.request.urlopen(address, timeout=SERVER_CHECK_SECONDS) as response:
+        with open_url(address, SERVER_CHECK_SECONDS) as response:
             health = json.loads(response.read(MAX_BODY_BYTES))
     except (OSError, ValueError) as exc:
         reason = str(getattr(exc, "reason", None) or exc)
@@ -385,6 +446,7 @@ class PanelServer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(24)
         port = self.server_address[1]
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        self.origins = {f"http://{host}" for host in self.hosts}
         self.url = f"http://127.0.0.1:{port}/?token={self.token}"
 
 
@@ -404,6 +466,14 @@ class PanelHandler(BaseHTTPRequestHandler):
                       "/api/quit": self._quit})
 
     def _handle(self, routes):
+        try:
+            self._answer(routes)
+        except ConnectionError:
+            # The browser closed the connection (a closed tab, a reload) before
+            # the answer was written. That is no error worth a traceback.
+            self.close_connection = True
+
+    def _answer(self, routes):
         url = urlsplit(self.path)
         self.query = parse_qs(url.query)
         try:
@@ -415,6 +485,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         except PanelError as exc:
             self._send_json({"error": str(exc), "code": exc.code, "details": exc.details},
                             exc.status)
+        except ConnectionError:
+            raise
         except Exception as exc:  # report instead of dropping the connection
             self._send_json({"error": f"{type(exc).__name__}: {exc}", "code": "internal",
                              "details": {}}, HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -426,7 +498,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             raise PanelError("host", "This address is not the control panel's.",
                              HTTPStatus.FORBIDDEN)
         origin = self.headers.get("Origin")
-        if origin is not None and origin.removeprefix("http://") not in self.server.hosts:
+        if origin is not None and origin not in self.server.origins:
             raise PanelError("origin", "Requests from other sites are refused.",
                              HTTPStatus.FORBIDDEN)
         token = (self.query.get("token", [""])[0] if path == "/"
@@ -448,9 +520,12 @@ class PanelHandler(BaseHTTPRequestHandler):
             raise PanelError("request", "The request is too large.",
                              HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         try:
-            return json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             raise PanelError("request", "Expected a JSON request.") from None
+        if not isinstance(body, dict):
+            raise PanelError("request", "Expected a JSON object.")
+        return body
 
     def _send(self, body, content_type, status=HTTPStatus.OK, headers=()):
         self.send_response(status)
@@ -554,12 +629,16 @@ def open_panel(url, *, app_window=True):
     browser = app_browser() if app_window else None
     if browser:
         try:
-            subprocess.Popen([browser, f"--app={url}"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             **own_process_group())
-            return "window"
+            process = subprocess.Popen([browser, f"--app={url}"], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       **own_process_group())
         except OSError:
             pass
+        else:
+            # The launcher often exits at once, handing over to a running
+            # browser; collect it so that it does not linger as a zombie.
+            threading.Thread(target=process.wait, name="panel-browser", daemon=True).start()
+            return "window"
     return "tab" if webbrowser.open(url) else None
 
 

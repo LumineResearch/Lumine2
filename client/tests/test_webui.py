@@ -7,6 +7,8 @@ not covered here, and nothing in this file runs a game.
 """
 
 from contextlib import redirect_stdout
+import ctypes
+import email
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -14,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -37,6 +40,7 @@ import json, os, sys, threading, time
 names = ("MODEL_API_URL", "MODEL_NAME", "MODEL_API_KEY", "MODEL_TIMEOUT", "MODEL_MAX_TOKENS")
 print(json.dumps({"arguments": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(),
                   "environment": {name: os.environ[name] for name in names if name in os.environ},
+                  "proxy_exceptions": [os.environ.get("no_proxy"), os.environ.get("NO_PROXY")],
                   "session": os.getsid(0) if hasattr(os, "getsid") else None}), flush=True)
 if os.environ.get("FAKE_FAIL"):
     print("RuntimeError: Window 0x2a is not open; select the game window again", flush=True)
@@ -125,6 +129,41 @@ class RunnerTests(RunnerCase):
             "Stopped. Model-controlled keys and mouse buttons released.", "The client has stopped."])
         self.assertEqual(state["message"], "Stopped. Model-controlled keys and mouse buttons released.")
         self.assertGreaterEqual(state["ended_at"], state["started_at"])
+
+    def test_a_local_server_is_exempt_from_proxies_for_the_client_too(self):
+        local = "127.0.0.1,localhost,::1"
+        for listed, server, expected in (
+                ("", "http://127.0.0.1:8000/v1/chat/completions", [local, local]),
+                ("corp.example, localhost", "http://[::1]:8000",
+                 ["corp.example,localhost,127.0.0.1,::1"] * 2),
+                ("corp.example", "http://127.0.0.5:8000",
+                 [f"corp.example,{local},127.0.0.5"] * 2),
+                # Another machine keeps whatever the operator configured.
+                ("corp.example", "http://192.168.1.10:8000", ["corp.example", "CORP.EXAMPLE"])):
+            with patch.dict(os.environ, {"no_proxy": listed, "NO_PROXY": listed.upper(),
+                                         "FAKE_FAIL": "1"}):
+                self.runner.start([], {"MODEL_API_URL": server}, "demo")
+                self.wait_until_idle()
+            self.assertEqual(self.started()["proxy_exceptions"], expected, server)
+
+    def test_a_client_whose_output_cannot_be_read_is_not_left_running(self):
+        started = []
+        popen = subprocess.Popen
+
+        def record(*arguments, **options):
+            started.append(popen(*arguments, **options))
+            return started[-1]
+
+        with patch.object(webui.subprocess, "Popen", record), \
+                patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            with self.assertRaisesRegex(RuntimeError, "no threads"):
+                self.runner.start([], {}, "demo")
+        self.assertIsNotNone(started[0].returncode)  # killed and reaped
+        self.assertTrue(started[0].stdout.closed and started[0].stdin.closed)
+        state = self.runner.snapshot()
+        self.assertEqual((state["status"], state["run"]), ("idle", 0))
+        self.runner.start([], {}, "demo")  # the panel still works afterwards
+        self.started()
 
     def test_only_one_client_runs_at_a_time(self):
         self.runner.start([], {}, "demo")
@@ -336,6 +375,29 @@ class ArgumentTests(unittest.TestCase):
         self.assertIn("'--instruction=Don''t stop; find $HOME'", command)  # PowerShell quoting
 
 
+class LoopbackTests(unittest.TestCase):
+    def test_this_computer_is_recognized_in_every_spelling(self):
+        for url in ("http://127.0.0.1:8000", "http://localhost:8000/v1", "http://LOCALHOST",
+                    "http://[::1]:8000", "http://127.8.9.10", "https://app.localhost:1/x"):
+            self.assertTrue(webui.is_loopback(url), url)
+        for url in ("http://192.168.1.10:8000", "http://localhost.example", "http://example.com",
+                    "http://127.0.0.1.example:8000", "http://[::2]", "http://0.0.0.0:8000",
+                    "http://[::1", "not a url", ""):
+            self.assertFalse(webui.is_loopback(url), url)
+
+    def test_proxy_exceptions_are_extended_not_replaced(self):
+        self.assertEqual(webui.direct_loopback_environment("http://example.com", {}), {})
+        self.assertEqual(
+            webui.direct_loopback_environment("http://localhost:8000", {"NO_PROXY": "a.example"}),
+            {"no_proxy": "a.example,127.0.0.1,localhost,::1",
+             "NO_PROXY": "a.example,127.0.0.1,localhost,::1"})
+        # The lower-case spelling is the one HTTP libraries read first.
+        self.assertEqual(
+            webui.direct_loopback_environment(
+                "http://127.0.0.1", {"no_proxy": "b.example", "NO_PROXY": "a.example"})["no_proxy"],
+            "b.example,127.0.0.1,localhost,::1")
+
+
 class TranslationTests(unittest.TestCase):
     def test_every_language_has_every_text_with_the_same_placeholders(self):
         english = STRINGS["en"]
@@ -447,8 +509,13 @@ class PanelTests(RunnerCase):
         self.assertEqual(self.request("/api/options",
                                       headers={"Host": f"evil.example:{self.port}"})[0], 403)
         # Cross-site request from a page in the same browser.
-        for origin in ("https://evil.example", "null", f"http://evil.example:{self.port}"):
-            self.assertEqual(self.request("/api/start", SETTINGS, headers={"Origin": origin})[0], 403)
+        for origin in ("https://evil.example", "null", f"http://evil.example:{self.port}",
+                       # Close to the panel's own origin, but not it.
+                       f"127.0.0.1:{self.port}", f"localhost:{self.port}",
+                       f"https://127.0.0.1:{self.port}", f"http://127.0.0.1:{self.port}/",
+                       f"http://127.0.0.1:{self.port}.evil.example", "http://127.0.0.1", ""):
+            status, reply, _ = self.request("/api/start", SETTINGS, headers={"Origin": origin})
+            self.assertEqual((status, reply["code"]), (403, "origin"), origin)
         self.assertEqual(self.runner.run, 0)
         for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
             status, _, _ = self.request("/api/state", headers={"Host": host,
@@ -465,6 +532,9 @@ class PanelTests(RunnerCase):
         self.assertIsNone(re.search(r"""(src|href)\s*=\s*["']?(https?:)?//""", page))
         self.assertNotIn("url(", page)  # no fonts or images fetched from anywhere
         self.assertNotIn("innerHTML", page)  # window titles and output are inserted as text
+        # Saved settings never become part of a selector; restore() checks their kind.
+        self.assertIsNone(re.search(r"querySelector(All)?\([^)\n]*saved\.", page))
+        self.assertIn("TARGETS.includes(stored.target)", page)
 
     def test_options_offer_games_defaults_and_translations(self):
         environment = {"MODEL_API_URL": "http://10.0.0.5:9000/v1/chat/completions",
@@ -555,8 +625,53 @@ class PanelTests(RunnerCase):
         health.server_close()
         reply = self.request("/api/check-server", {"server_url": address})[1]
         self.assertEqual((reply["ok"], reply["code"]), (False, "unreachable"))
-        status, reply, _ = self.request("/api/check-server", {"server_url": "file:///etc/passwd"})
-        self.assertEqual((status, reply["code"]), (400, "server_url"))
+        for address in ("file:///etc/passwd", "127.0.0.1:8000", "http://", "http://:8000",
+                        "http://[::1", "http://server:port", "http://server:99999", 5, None):
+            status, reply, _ = self.request("/api/check-server", {"server_url": address})
+            self.assertEqual((status, reply["code"]), (400, "server_url"), address)
+            status, reply, _ = self.request("/api/start", {**SETTINGS, "server_url": address})
+            self.assertEqual((status, reply["code"]), (400, "server_url"), address)
+        self.assertEqual(self.runner.run, 0)
+
+    def test_a_local_server_is_checked_without_the_system_proxy(self):
+        health = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        threading.Thread(target=health.serve_forever, daemon=True).start()
+        self.addCleanup(health.server_close)
+        self.addCleanup(health.shutdown)
+        port = health.server_address[1]
+        # A proxy that cannot be reached: any request sent through it fails.
+        proxy = {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+                 "no_proxy": "", "NO_PROXY": ""}
+        with patch.dict(os.environ, proxy):
+            for host in ("127.0.0.1", "localhost"):
+                self.assertTrue(webui.check_server(f"http://{host}:{port}")["ok"], host)
+            # Another machine is still asked through the proxy.
+            reply = webui.check_server("http://lumine-server.example:8000")
+        self.assertEqual((reply["ok"], reply["code"]), (False, "unreachable"))
+
+    def test_a_browser_that_disconnects_mid_answer_is_not_an_error(self):
+        class ClosedConnection:
+            def write(self, data):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        handler = webui.PanelHandler.__new__(webui.PanelHandler)  # no socket behind it
+        handler.server, handler.wfile = self.server, ClosedConnection()
+        handler.command, handler.path, handler.request_version = "GET", "/api/state", "HTTP/1.1"
+        handler.requestline, handler.close_connection = "GET /api/state HTTP/1.1", False
+        handler.headers = email.message_from_string(
+            f"Host: 127.0.0.1:{self.port}\nX-Lumine-Token: {self.server.token}\n\n")
+        handler.do_GET()  # must not raise: socketserver would print a traceback
+        self.assertTrue(handler.close_connection)
+        handler.path, handler.close_connection = "/api/unknown", False
+        handler.do_GET()  # the same while answering with an error
+        self.assertTrue(handler.close_connection)
+
+    def test_only_json_objects_are_accepted(self):
+        for path in ("/api/start", "/api/command", "/api/check-server"):
+            for body in ([1, 2], "text", 5, None):
+                status, reply, _ = self.request(path, json.dumps(body).encode())
+                self.assertEqual((status, reply["code"]), (400, "request"), (path, body))
+        self.assertEqual(self.runner.run, 0)
 
     def test_window_list_leaves_out_the_panel_and_reports_a_missing_display(self):
         windows = [{"id": 1, "title": "Game", "wm_class": "game", "pid": 4242, "process": "Game.exe"},
@@ -598,6 +713,8 @@ class OpenPanelTests(unittest.TestCase):
                 patch.object(webui.subprocess, "Popen") as popen, \
                 patch.object(webui.webbrowser, "open") as browser:
             self.assertEqual(webui.open_panel(self.URL), "window")
+            # The launcher process is collected when it exits, not left as a zombie.
+            wait_for(lambda: popen.return_value.wait.called)
         self.assertEqual(popen.call_args.args[0], ["/usr/bin/chromium", f"--app={self.URL}"])
         browser.assert_not_called()
 
@@ -627,15 +744,34 @@ class OpenPanelTests(unittest.TestCase):
 class WindowsWindowListTests(unittest.TestCase):
     """windows_desktop.list_windows against stand-ins for pywin32 (not the real API)."""
 
-    def test_visible_titled_windows_are_listed_with_their_process(self):
-        windows = {0x10: ("Cyberpunk 2077", True, 4242), 0x20: ("", True, 1), 0x30: ("Hidden", False, 2),
-                   0x40: ("Orphan", True, 999_999_999)}
+    class Win32Error(Exception):
+        """Stands in for pywintypes.error."""
+
+    TOOL_WINDOW = 0x80  # WS_EX_TOOLWINDOW
+
+    def desktop(self, windows, cloaked=()):
+        """Import windows_desktop over fake windows: hwnd -> (title, visible, pid, ex_style).
+
+        A pid of None makes every call about that window fail, as for one that
+        closed while the windows were being listed.
+        """
+        def field(index):
+            def read(hwnd):
+                if windows[hwnd][2] is None:
+                    raise self.Win32Error(1400, "call", "Invalid window handle.")
+                return windows[hwnd][index]
+            return read
+
+        def extended_style(hwnd, index):
+            self.assertEqual(index, -20)  # GWL_EXSTYLE
+            return field(3)(hwnd)
+
         win32gui = types.SimpleNamespace(
             EnumWindows=lambda callback, extra: [callback(hwnd, extra) for hwnd in windows],
-            GetWindowText=lambda hwnd: windows[hwnd][0],
-            IsWindowVisible=lambda hwnd: windows[hwnd][1])
+            GetWindowText=field(0), IsWindowVisible=field(1), GetWindowLong=extended_style)
         win32process = types.SimpleNamespace(
-            GetWindowThreadProcessId=lambda hwnd: (7, windows[hwnd][2]))
+            GetWindowThreadProcessId=lambda hwnd: (7, field(2)(hwnd)))
+        pywintypes = types.SimpleNamespace(error=self.Win32Error)
 
         def process(pid):
             import psutil
@@ -643,14 +779,51 @@ class WindowsWindowListTests(unittest.TestCase):
                 raise psutil.NoSuchProcess(pid)
             return types.SimpleNamespace(name=lambda: "Cyberpunk2077.exe")
 
-        with patch.dict(sys.modules, {"win32gui": win32gui, "win32process": win32process}), \
-                patch("psutil.Process", process):
-            from lumine2_client.env import windows_desktop
-            self.assertEqual(windows_desktop.list_windows(), [
-                {"id": 0x10, "title": "Cyberpunk 2077", "wm_class": "", "pid": 4242,
-                 "process": "Cyberpunk2077.exe"},
-                {"id": 0x40, "title": "Orphan", "wm_class": "", "pid": 999_999_999, "process": ""}])
-            self.assertEqual(windows_desktop.window_pid(0x10), 4242)
+        for patcher in (patch.dict(sys.modules, {"win32gui": win32gui, "pywintypes": pywintypes,
+                                                 "win32process": win32process}),
+                        patch("psutil.Process", process)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        from lumine2_client.env import windows_desktop
+        patcher = patch.object(windows_desktop, "_cloaked", lambda hwnd: hwnd in cloaked)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return windows_desktop
+
+    def test_visible_titled_windows_are_listed_with_their_process(self):
+        desktop = self.desktop({0x10: ("Cyberpunk 2077", True, 4242, 0), 0x20: ("", True, 1, 0),
+                                0x30: ("Hidden", False, 2, 0),
+                                0x40: ("Orphan", True, 999_999_999, 0)})
+        self.assertEqual(desktop.list_windows(), [
+            {"id": 0x10, "title": "Cyberpunk 2077", "wm_class": "", "pid": 4242,
+             "process": "Cyberpunk2077.exe"},
+            {"id": 0x40, "title": "Orphan", "wm_class": "", "pid": 999_999_999, "process": ""}])
+        self.assertEqual(desktop.window_pid(0x10), 4242)
+
+    def test_cloaked_and_tool_windows_are_left_out(self):
+        desktop = self.desktop({0x10: ("Game", True, 4242, 0),
+                                0x20: ("Settings", True, 5, 0),  # a suspended Store app
+                                0x30: ("Palette", True, 6, self.TOOL_WINDOW | 0x100),
+                                0x40: ("On another desktop", True, 7, 0)},
+                               cloaked={0x20, 0x40})
+        self.assertEqual([window["id"] for window in desktop.list_windows()], [0x10])
+
+    def test_a_window_that_closes_during_the_listing_is_skipped(self):
+        desktop = self.desktop({0x10: ("Gone", True, None, 0), 0x20: ("Game", True, 4242, 0)})
+        self.assertEqual([window["id"] for window in desktop.list_windows()], [0x20])
+        self.assertIsNone(desktop.window_pid(0x10))
+
+    def test_a_window_without_a_process_id_reports_none(self):
+        desktop = self.desktop({0x10: ("System", True, 0, 0)})
+        self.assertIsNone(desktop.window_pid(0x10))
+        self.assertEqual(desktop.list_windows(), [
+            {"id": 0x10, "title": "System", "wm_class": "", "pid": None, "process": ""}])
+
+    def test_without_a_compositor_no_window_counts_as_cloaked(self):
+        from lumine2_client.env import windows_desktop
+        if hasattr(ctypes, "windll"):
+            self.skipTest("only meaningful where the DWM API is absent")
+        self.assertFalse(windows_desktop._cloaked(0x10))
 
 
 class EntryPointTests(unittest.TestCase):
@@ -682,6 +855,45 @@ class EntryPointTests(unittest.TestCase):
         panel.send_signal(signal.SIGHUP)  # the terminal closes
         self.assertEqual(panel.wait(timeout=20), 0)
         self.assertIn("Closing the control panel.", panel.stdout.read())
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Requires bash")
+class LauncherTests(unittest.TestCase):
+    """start-lumine2-gui.sh, copied beside a stand-in for client/.venv."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.client = Path(self.tmp.name) / "client"
+        self.client.mkdir()
+        shutil.copy(ROOT / "start-lumine2-gui.sh", self.client)
+
+    def launch(self, *arguments, cwd):
+        return subprocess.run(["bash", str(self.client / "start-lumine2-gui.sh"), *arguments],
+                              cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=30)
+
+    def test_it_starts_the_panel_in_the_client_folder_from_anywhere(self):
+        python = self.client / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\nprintf "%s|" "$(pwd -P)" "$@"\n')
+        python.chmod(0o755)
+        result = self.launch("--port", "0", "--no-browser", cwd=tempfile.gettempdir())
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        folder, *arguments = result.stdout.split("|")[:-1]
+        self.assertEqual(os.path.realpath(folder), os.path.realpath(self.client))
+        self.assertEqual(arguments, ["gui.py", "--port", "0", "--no-browser"])
+
+    def test_a_missing_environment_is_explained_without_waiting_for_a_key(self):
+        result = self.launch(cwd=self.tmp.name)  # no terminal: nobody could press Enter
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("Run once: bash client/install.sh", result.stderr)
+
+    def test_the_launcher_sits_beside_the_installer_and_is_documented(self):
+        self.assertTrue(os.access(ROOT / "start-lumine2-gui.sh", os.X_OK))
+        self.assertFalse((ROOT.parent / "start-lumine2-gui.sh").exists())
+        for name in ("README.md", "README.zh-CN.md", "docs/INSTALL.md", "docs/INSTALL.zh-CN.md"):
+            self.assertIn("start-lumine2-gui.sh", (ROOT / name).read_text(encoding="utf-8"), name)
 
 
 if __name__ == "__main__":

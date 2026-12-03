@@ -167,20 +167,22 @@ Instead of typing the arguments, you can set them in a control panel and start a
 ./.venv/bin/python gui.py            # Linux
 ```
 
+On Linux, `bash client/start-lumine2-gui.sh` does the same from any directory, for example from a desktop launcher.
+
 The panel opens in a window of its own if Edge, Chrome or Chromium is installed, and in your default browser otherwise. It runs the same client as `run.py`, so everything else in this guide applies unchanged. Open the game first.
 
 | In the panel | What it does |
 |---|---|
 | Game and instruction | The prompts in `prompts/games/`, with the instruction and process name from `config.json` as defaults |
-| Game window | Pick the window from a list of the open ones (it is focused for you), find it by executable name as `--process-name` does, or use whichever window is in front when the countdown ends |
-| Model server | Address and a connection check; model name, request timeout, token limit and API key if you need them |
+| Game window | Pick the window from a list of the open ones (it is focused for you), find it by executable name as `--process-name` does, or use whichever window is in front when the countdown ends. On Windows the list leaves out hidden, cloaked and tool windows |
+| Model server | Address and a connection check; model name, request timeout, token limit and API key if you need them. A server on this computer (`127.0.0.1`, `localhost`) is contacted directly, not through a system proxy |
 | Run options | Countdown, step limit, monitor, a name for the execution log, and the same run as a command line to copy |
 | Start, Stop and output | Stop makes the client release every key and button before it exits; the panel shows what the client prints, its latest message, the elapsed time and the step count |
 
 - **Languages and theme:** English, 简体中文, 日本語, 한국어, Deutsch, Français and Español, chosen from your browser's language or in the panel; light and dark theme, or the system's. Texts live in `lumine2_client/webui_strings.json`.
 - **Closing:** press Ctrl+C in the terminal that runs `gui.py`, or use the panel's close button. A running client is stopped first, and it also stops by itself if the panel is killed.
 - **If the client does not stop:** after 10 seconds the panel ends it. On Linux no key can stay held then; on Windows one may, until you press it once.
-- **Access:** the page is served on `127.0.0.1` only, and its address carries an access token that changes with every start. Open the address printed in the terminal; `--no-browser` only prints it, `--browser-tab` uses the default browser, and `--port` selects the port (default 8765).
+- **Access:** the page is served on `127.0.0.1` only, and its address carries an access token that changes with every start. Open the address printed in the terminal; `--no-browser` only prints it, `--browser-tab` uses the default browser, and `--port` selects the port (default 8765). Opening the browser passes the address on its command line; on a computer shared with other logged-in users, use `--no-browser` and paste the address yourself.
 - **Settings:** the panel remembers your choices in the browser, except the API key. It does not change `config.json`.
 
 The control panel is new. It has been tested on Linux with a simulated game and model server; it has not been run on Windows or with a real game yet.

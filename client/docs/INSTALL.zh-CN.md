@@ -153,6 +153,40 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 
 </details>
 
+<a id="control-panel"></a>
+
+## 控制面板（可选）
+
+不想手动输入参数时，可以在控制面板中设置它们，并在面板里启动和停止客户端。在 `client/` 目录执行：
+
+```powershell
+.\.venv\Scripts\python.exe gui.py   # Windows
+```
+
+```bash
+./.venv/bin/python gui.py            # Linux
+```
+
+在 Linux 上，`bash client/start-lumine2-gui.sh` 可以在任意目录完成同样的操作，例如用于桌面启动器。
+
+如果安装了 Edge、Chrome 或 Chromium，面板会在独立窗口中打开，否则在默认浏览器中打开。它运行的是与 `run.py` 相同的客户端，因此本指南的其他内容同样适用。请先打开游戏。
+
+| 面板中的项目 | 作用 |
+|---|---|
+| 游戏与任务指令 | `prompts/games/` 中的提示词，默认使用 `config.json` 里的任务指令和进程名 |
+| 游戏窗口 | 从已打开窗口的列表中选择（面板会替你聚焦该窗口），或像 `--process-name` 那样按可执行文件名查找，或使用倒计时结束时位于最前面的窗口。在 Windows 上，列表不包含隐藏窗口、被系统遮蔽（cloaked）的窗口和工具窗口 |
+| 模型服务 | 地址与连接检查；需要时可填写模型名、请求超时、token 上限和 API key。本机上的服务（`127.0.0.1`、`localhost`）会直接连接，不经过系统代理 |
+| 运行选项 | 倒计时、步数上限、显示器、运行日志的文件名，以及可复制的等效命令行 |
+| 启动、停止与输出 | 停止时客户端会先松开所有按键和鼠标按钮再退出；面板显示客户端的输出、最新一条消息、已用时间和步数 |
+
+- **语言与主题：** English、简体中文、日本語、한국어、Deutsch、Français 和 Español，按浏览器语言自动选择，也可在面板中切换；提供浅色、深色主题，或跟随系统。界面文字保存在 `lumine2_client/webui_strings.json` 中。
+- **关闭：** 在运行 `gui.py` 的终端按 Ctrl+C，或使用面板上的关闭按钮。正在运行的客户端会先被停止；面板进程被杀掉时，客户端也会自行停止。
+- **客户端没有停止时：** 10 秒后面板会强制结束它。在 Linux 上此时不会有按键保持按下；在 Windows 上可能有一个键保持按下，按一下该键即可恢复。
+- **访问控制：** 页面只在 `127.0.0.1` 上提供，地址中带有每次启动都会更换的访问令牌。请打开终端中打印的地址；`--no-browser` 只打印地址，`--browser-tab` 使用默认浏览器，`--port` 指定端口（默认 8765）。打开浏览器时地址会出现在它的命令行中；如果这台电脑同时有其他用户登录，请使用 `--no-browser` 并自行粘贴地址。
+- **设置：** 面板会把你的选择保存在浏览器中，API key 除外。它不会修改 `config.json`。
+
+控制面板是新功能。目前已在 Linux 上用模拟的游戏和模型服务测试过；尚未在 Windows 上或配合真实游戏运行过。
+
 <a id="linux"></a>
 
 ## Linux（实验性）
@@ -214,6 +248,8 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 
 对于 Proton/Wine 游戏，`--process-name` 与 Windows 上相同，仍是 Windows 可执行文件名；原生游戏则填写其二进制文件名。
 
+[控制面板](#control-panel)在 Linux 上同样可用。它的窗口列表只显示 X11 和 XWayland 窗口；在其中选择窗口不依赖进程查找，而 Flatpak 版 Steam 的游戏正是在进程查找这一步失败。
+
 ### 与 Windows 的差异
 
 | 项目 | Linux 上的行为 |
@@ -226,7 +262,7 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 <details>
 <summary>备注：进程名、停止热键与已知限制</summary>
 
-- **进程名：** 内核会把进程名截断为 15 个字符，因此 `ps` 显示的是 `Cyberpunk2077.e`；`config.json` 中请保留完整的可执行文件名。没有发布 `_NET_WM_PID` 的窗口会改用 `WM_CLASS` 或完全一致的标题来匹配。如果仍然找不到游戏窗口（例如 Flatpak 版 Steam，其游戏运行在独立的进程命名空间中），请从 `config.json` 中删除该游戏的 `process_name`，并在倒计时内手动切到游戏。
+- **进程名：** 内核会把进程名截断为 15 个字符，因此 `ps` 显示的是 `Cyberpunk2077.e`；`config.json` 中请保留完整的可执行文件名。没有发布 `_NET_WM_PID` 的窗口会改用 `WM_CLASS` 或完全一致的标题来匹配。如果仍然找不到游戏窗口（例如 Flatpak 版 Steam，其游戏运行在独立的进程命名空间中），请在[控制面板](#control-panel)中选择该窗口，或用 `--window-id` 传入窗口 id，也可以用 `--manual-focus` 启动并在倒计时内手动切到游戏。
 - **让 Ctrl+F12 在所有窗口生效：** 执行 `sudo usermod -aG input "$USER"`，然后重新登录。在 Bazzite 等 Fedora Atomic 系统上，请先执行 `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`。该用户组的成员可以读取所有键盘输入，请自行判断是否适合你的机器。
 - **显示缩放：** 缩放不是 100% 时，捕获到的显示器画面会先缩放到其逻辑尺寸，再照常缩放到 1280×720。如果桌面没有报告显示器尺寸，画面会按原比例放入 1920×1080 的帧中并补上黑边，不会被拉伸。
 - **屏幕共享：** 通过桌面的指示器停止共享会结束画面捕获，客户端将以捕获错误退出。

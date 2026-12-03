@@ -5,7 +5,7 @@
 
 捕获当前游戏画面，向模型服务发送请求，再执行返回的键鼠动作。游戏持续运行，推理与动作执行并行，客户端记录每一步的结果与时间。
 
-**运行环境：** Windows 或 Linux 桌面（[实验性](docs/INSTALL.zh-CN.md#linux)） · Python 3.10+ · 已启动的游戏 · 可访问的模型服务。
+**运行环境：** Windows 或 Linux 桌面（[实验性](docs/INSTALL.zh-CN.md#linux)） · Python 3.10+ · 已启动的游戏 · 可访问的模型服务。可选的[控制面板](docs/INSTALL.zh-CN.md#control-panel)可用于设置各项参数并启动、停止客户端。
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -90,6 +90,9 @@ client/
 ├── lumine2_client/
 │   ├── run.py            入口：实时评测调度循环
 │   ├── cli.py            命令行参数、提示词加载与占位符替换、启动流程
+│   ├── webui.py          可选的控制面板：用于启动和停止客户端的本地页面
+│   ├── webui.html        面板页面（单文件，不加载外部资源）
+│   ├── webui_strings.json  面板的各语言界面文字
 │   ├── paths.py          配置与资源定位
 │   ├── config.py         读取、校验并应用 config.json
 │   ├── step_log.py       异步 JSONL 日志
@@ -111,7 +114,9 @@ client/
 ├── config.json       用户配置
 ├── docs/             安装与配置指南
 ├── tests/            包结构与启动脚本测试
-└── run.py            Python 命令行入口
+├── run.py            Python 命令行入口
+├── gui.py            控制面板入口
+└── start-lumine2-gui.sh  控制面板启动脚本（Linux）
 ```
 
 依赖方向为 `run` → `cli` → `config` / `model` / `env`；`lumine2_client/model/action_protocol.py` 被 `run`、`cli`、`config`、`model` 共用；`env` 不依赖其他模块，由 `env/__init__.py` 选择 Windows 或 Linux 后端。
