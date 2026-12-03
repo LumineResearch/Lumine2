@@ -512,6 +512,20 @@ class ProcessMatchTests(unittest.TestCase):
         self.assertFalse(matches("fifteen-letters", [], "other-program.exe"))
         self.assertFalse(matches(None, None, "game.exe"))
 
+    def test_window_owner_is_labelled_by_its_executable(self):
+        def process(name, cmdline):
+            return type("Process", (), {"name": lambda self: name, "cmdline": lambda self: cmdline})()
+
+        owners = {10: process("Cyberpunk2077.e", ["Z:\\games\\bin\\x64\\Cyberpunk2077.exe", "-skip"]),
+                  11: process("witcher3", ["/games/witcher3/witcher3"]),
+                  12: process("kwin_wayland", [])}
+        with patch("psutil.Process", owners.__getitem__):
+            self.assertEqual(linux_desktop._process_label(10), "Cyberpunk2077.exe")
+            self.assertEqual(linux_desktop._process_label(11), "witcher3")
+            self.assertEqual(linux_desktop._process_label(12), "kwin_wayland")
+        self.assertEqual(linux_desktop._process_label(None), "")
+        self.assertEqual(linux_desktop._process_label(2 ** 22 + 12345), "")  # no such process
+
 
 @unittest.skipUnless(LINUX, "Linux backend")
 class WindowNameFallbackTests(unittest.TestCase):
@@ -603,6 +617,12 @@ class TestServer:
         self.sync()
         return window
 
+    def set_class(self, window, instance, name):
+        data = f"{instance}\0{name}\0".encode()
+        self.lib.XChangeProperty(self.display, window, self.atom("WM_CLASS"), 31, 8, 0,  # STRING
+                                 data, len(data))
+        self.sync()
+
     def set_numbers(self, window, name, kind, values):
         array = (ctypes.c_ulong * len(values))(*values)
         self.lib.XChangeProperty(self.display, window, self.atom(name), kind, 32, 0,
@@ -669,6 +689,22 @@ class X11Tests(unittest.TestCase):
             found = linux_desktop.find_game_windows("Cyberpunk2077.exe")
             self.assertEqual(found, [(20, overlay), (20, game)])  # topmost first
             self.assertEqual(linux_desktop.find_game_windows("Missing.exe"), [])
+
+    def test_open_windows_are_listed_for_the_picker(self):
+        game = self.server.window(pid=20, title="Cyberpunk 2077 (C) 2020")
+        other = self.server.window(title="glxgears")  # no _NET_WM_PID
+        self.server.window()  # neither title nor class: nothing to show
+        self.server.set_class(other, "glxgears", "Glxgears")
+        self.server.manage([other, game], active=other)
+        labels = {20: "Cyberpunk2077.exe", None: ""}
+        with patch.object(linux_desktop, "_process_label", labels.get):
+            self.assertEqual(linux_desktop.list_windows(), [
+                {"id": game, "title": "Cyberpunk 2077 (C) 2020", "wm_class": "", "pid": 20,
+                 "process": "Cyberpunk2077.exe"},
+                {"id": other, "title": "glxgears", "wm_class": "Glxgears", "pid": None,
+                 "process": ""}])
+        self.assertEqual(linux_desktop.window_pid(game), 20)
+        self.assertIsNone(linux_desktop.window_pid(other))
 
     def test_a_closed_window_is_reported_instead_of_ending_the_process(self):
         window = self.server.window(pid=1)
@@ -784,6 +820,9 @@ class FakeDesktop:
     def window_title(self, window):
         return self.windows.get(window, "")
 
+    def window_pid(self, window):
+        return 100 if window == 7 else None
+
     def activate_window(self, window):
         self.activations.append(window)
         if self.grant_activation:
@@ -861,6 +900,23 @@ class GameEnvTests(unittest.TestCase):
         env.reset()
         self.assertEqual((env.game_hwnd, env.game_pid), (7, 100))
         self.assertEqual(self.desktop.activations, [7])
+
+    def test_window_id_attaches_and_focuses_that_window(self):
+        self.desktop.foreground = 9
+        self.desktop.game_windows = []  # no process lookup takes place
+        env = self.make_env(window_id=7)
+        env.reset()
+        self.assertEqual((env.game_hwnd, env.game_pid), (7, 100))
+        self.assertEqual(self.desktop.activations, [7])
+        self.desktop.foreground = 9  # focus tracking works as for any attached window
+        threading.Timer(0.2, lambda: setattr(self.desktop, "foreground", 7)).start()
+        self.assertTrue(env._assert_game_focus())
+
+    def test_a_window_id_that_is_not_open_is_an_error(self):
+        env = self.make_env(window_id=0x2A)
+        with self.assertRaisesRegex(RuntimeError, "Window 0x2a is not open"):
+            env.reset()
+        self.assertEqual(self.desktop.activations, [])
 
     def test_missing_or_ambiguous_game_windows_are_errors(self):
         env = self.make_env(process_name="Game.exe")

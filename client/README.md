@@ -5,7 +5,7 @@
 
 Capture the current game screen, request the next action from the model server, and execute the returned keyboard and mouse input. The game keeps running while inference and execution overlap; each step is logged with its result and timing.
 
-**Requirements:** Windows, or a Linux desktop ([experimental](docs/INSTALL.md#linux)) · Python 3.10+ · An open game · A reachable model server.
+**Requirements:** Windows, or a Linux desktop ([experimental](docs/INSTALL.md#linux)) · Python 3.10+ · An open game · A reachable model server. An optional [control panel](docs/INSTALL.md#control-panel) sets the options and starts and stops the client.
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -90,6 +90,9 @@ client/
 ├── lumine2_client/
 │   ├── run.py                Real-time evaluation scheduler
 │   ├── cli.py                Arguments, prompt assembly, placeholder replacement and startup
+│   ├── webui.py              Optional control panel: local page that starts and stops the client
+│   ├── webui.html            The panel's page (self-contained)
+│   ├── webui_strings.json    The panel's texts in every language
 │   ├── paths.py              Configuration and resource paths
 │   ├── config.py             Read, validate and apply config.json
 │   ├── step_log.py           Asynchronous JSONL logging
@@ -111,7 +114,8 @@ client/
 ├── config.json       User configuration
 ├── docs/             Installation and configuration
 ├── tests/            Package and installer tests
-└── run.py            Python command-line entry
+├── run.py            Python command-line entry
+└── gui.py            Control panel entry
 ```
 
 Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules; `env/__init__.py` selects the Windows or Linux backend. `game_env.py` includes the high-precision `ActionTimer`.

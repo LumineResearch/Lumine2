@@ -76,6 +76,47 @@ def window_title(window):
     return display.window_title(window) if display is not None and window else ""
 
 
+def window_pid(window):
+    display = _x11()
+    return display.window_pid(window) if display is not None else None
+
+
+def list_windows():
+    """Describe the open X11/XWayland windows, topmost first, for a window picker.
+
+    Each entry has the window id, its title and class, and the owning process
+    where the window names one (pid and process are None or empty otherwise).
+    """
+    display = _x11()
+    if display is None:
+        raise RuntimeError("No X server is reachable (DISPLAY), so open windows cannot be listed")
+    windows = []
+    for window in display.client_windows():
+        title = display.window_title(window)
+        classes = display.window_class(window)
+        if not (title or classes):
+            continue
+        pid = display.window_pid(window)
+        windows.append({"id": window, "title": title, "wm_class": classes[-1] if classes else "",
+                        "pid": pid, "process": _process_label(pid)})
+    return windows
+
+
+def _process_label(pid):
+    """The executable name of a process; for Wine/Proton, its Windows executable."""
+    import psutil
+
+    if not pid:
+        return ""
+    try:
+        process = psutil.Process(pid)
+        name, cmdline = process.name(), process.cmdline()
+    except (psutil.Error, OSError):
+        return ""
+    executable = re.split(r"[\\/]", cmdline[0])[-1] if cmdline else ""
+    return executable if executable.casefold().endswith(".exe") else name
+
+
 def activate_window(window):
     """Request focus as a pager would; the caller polls for the outcome."""
     display = _x11()

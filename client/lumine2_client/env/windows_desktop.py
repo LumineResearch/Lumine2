@@ -56,6 +56,12 @@ def window_title(hwnd):
     return win32gui.GetWindowText(hwnd)
 
 
+def window_pid(hwnd):
+    import win32process
+    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+    return pid
+
+
 def activate_window(hwnd):
     """Request foreground activation; return the error if Windows denied it."""
     import pywintypes
@@ -91,6 +97,30 @@ def find_game_windows(process_name):
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             if pid in processes:
                 windows.append((pid, hwnd))
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return windows
+
+
+def list_windows():
+    """Describe the visible, titled top-level windows, topmost first, for a window picker."""
+    import psutil
+    import win32gui
+    import win32process
+
+    windows = []
+
+    def collect(hwnd, _):
+        title = win32gui.GetWindowText(hwnd)
+        if win32gui.IsWindowVisible(hwnd) and title:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            try:
+                process = psutil.Process(pid).name()
+            except (psutil.Error, OSError):
+                process = ""
+            windows.append({"id": hwnd, "title": title, "wm_class": "", "pid": pid,
+                            "process": process})
         return True
 
     win32gui.EnumWindows(collect, None)

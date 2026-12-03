@@ -1,8 +1,8 @@
 """Gymnasium environment for controlling an already-running game.
 
-The operator opens the game. Attach by process name for automatic focus, or
-use the foreground window. Capture, window focus and input come from the
-Windows or Linux backend modules.
+The operator opens the game. Attach by process name or window handle for
+automatic focus, or use the foreground window. Capture, window focus and input
+come from the Windows or Linux backend modules.
 """
 
 import ctypes
@@ -102,7 +102,7 @@ class ActionTimer:
 
 class GeneralGameEnv(gym.Env):
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None):
+                 *, stop_event=None, process_name=None, window_id=None):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
@@ -129,6 +129,7 @@ class GeneralGameEnv(gym.Env):
         self.game_hwnd = None
         self.game_pid = None
         self.process_name = process_name
+        self.window_id = window_id
         try:
             desktop.open_input()
             self._init_capture()
@@ -240,7 +241,10 @@ class GeneralGameEnv(gym.Env):
         super().reset(seed=seed)
         self._check_stop()
         self._execute_no_op_action()
-        if self.process_name:
+        if self.window_id is not None:
+            self._attach_window()
+            self.refocus_game_window()
+        elif self.process_name:
             self._attach_game()
             self.refocus_game_window()
         else:
@@ -253,7 +257,7 @@ class GeneralGameEnv(gym.Env):
                 self._release_keys({"capslock"})
         self._set_key('shift', False)
         self._set_key('alt', False)
-        if self.process_name:
+        if self.process_name or self.window_id is not None:
             # Discard the terminal frame captured before focusing the game.
             with self.frame_lock:
                 self.frame_buffer = None
@@ -272,6 +276,14 @@ class GeneralGameEnv(gym.Env):
                   "class/title; no _NET_WM_PID)", flush=True)
         else:
             print(f"Attached to {self.process_name} (PID {self.game_pid})", flush=True)
+
+    def _attach_window(self):
+        if not desktop.window_exists(self.window_id):
+            raise RuntimeError(f"Window {self.window_id:#x} is not open; select the game window again")
+        self.game_hwnd = self.window_id
+        self.game_pid = desktop.window_pid(self.window_id)
+        print(f"Attached to window {self.game_hwnd:#x} "
+              f"({desktop.window_title(self.game_hwnd)!r})", flush=True)
 
     def refocus_game_window(self):
         self._check_stop()

@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumine 2 control panel</title>
+<link rel="icon" href="data:,">
+<script>
+  // Apply the saved theme before the first paint.
+  (function () {
+    var theme = "system";
+    try { theme = JSON.parse(localStorage.getItem("lumine2-panel") || "{}").theme || "system"; } catch (error) { /* default */ }
+    if (theme === "system") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>
+<style>
+  /* Colours, type and surfaces follow the project site, lumine2-ai.org. */
+  :root {
+    --bg: #f2f4f6; --pearl: #fafafc; --mist: #dce2e9; --ink: #15171e; --ink-2: #535d6b; --ink-3: #646d7a;
+    --gold: #e0901a; --gold-2: #ffcf6a;
+    --line: rgb(21 23 30 / .08); --line-2: rgb(21 23 30 / .14);
+    --glass: rgb(255 255 255 / .58); --glass-edge: rgb(255 255 255 / .9);
+    --field: #ffffff; --button: rgb(255 255 255 / .84); --seg: rgb(21 23 30 / .043); --seg-on: #ffffff;
+    --nav: rgb(242 244 246 / .72);
+    --shadow-soft: 0 1px 2px rgb(21 23 30 / .04), 0 18px 40px -24px rgb(36 44 66 / .28);
+    --stage: linear-gradient(145deg, #222837, #141820);
+    --good: #1f7a44; --bad: #b3261e;
+    --ease: cubic-bezier(.22, 1, .36, 1);
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+    color-scheme: light;
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1218; --pearl: #171b24; --mist: #2a3140; --ink: #eef1f6; --ink-2: #b3bccb; --ink-3: #8d97a8;
+    --line: rgb(255 255 255 / .08); --line-2: rgb(255 255 255 / .16);
+    --glass: rgb(255 255 255 / .045); --glass-edge: rgb(255 255 255 / .09);
+    --field: rgb(255 255 255 / .06); --button: rgb(255 255 255 / .08); --seg: rgb(255 255 255 / .06); --seg-on: rgb(255 255 255 / .16);
+    --nav: rgb(15 18 24 / .72);
+    --shadow-soft: 0 1px 2px rgb(0 0 0 / .3), 0 18px 40px -24px rgb(0 0 0 / .7);
+    --stage: linear-gradient(145deg, #283044, #181d29);
+    --good: #7bd49a; --bad: #ff8a80;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; min-height: 100vh; color: var(--ink); font: 15px/1.6 var(--font);
+    background: radial-gradient(120% 60% at 50% 0%, var(--pearl), var(--bg) 60%) no-repeat;
+  }
+  h1, h2, p, dl, dd { margin: 0; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+
+  .nav {
+    position: sticky; top: 0; z-index: 2; background: var(--nav); box-shadow: 0 1px 0 var(--line);
+    -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+  }
+  .nav-row { display: flex; align-items: center; gap: 12px; min-height: 64px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  .brand { font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
+  .brand b { color: var(--gold); }
+  .nav-title { font-size: 14.5px; color: var(--ink-2); }
+  .spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 999px; background: var(--seg); border: 1px solid var(--line); }
+  .seg button { border: 0; background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 560; color: var(--ink-2); }
+  .seg button[aria-pressed="true"] { background: var(--seg-on); color: var(--ink); box-shadow: 0 1px 2px rgb(21 23 30 / .06); }
+  .pill { width: auto; height: 36px; padding: 0 12px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+
+  /* The stage is the one loud element: dark like the site's video frames, lit gold while the model plays. */
+  .stage {
+    position: relative; overflow: hidden; display: flex; align-items: center; gap: 20px 28px; flex-wrap: wrap;
+    margin-top: 24px; padding: 28px; border-radius: 24px; color: #ffffff;
+    background: var(--stage); box-shadow: var(--shadow-soft);
+  }
+  .stage::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .6s var(--ease);
+    background: radial-gradient(70% 120% at 50% 135%, rgb(224 144 26 / .55), transparent 70%);
+  }
+  .stage[data-status="running"]::before, .stage[data-status="stopping"]::before { opacity: 1; }
+  .stage > * { position: relative; }
+  .lamp { flex: none; width: 10px; height: 10px; border-radius: 50%; background: rgb(255 255 255 / .28); }
+  .stage[data-status="running"] .lamp { background: var(--gold-2); box-shadow: 0 0 0 6px rgb(255 207 106 / .16); animation: pulse 1.8s ease-in-out infinite; }
+  .stage[data-status="failed"] .lamp { background: #ff8a80; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .lamp { animation: none !important; } .stage::before { transition: none; } }
+  .stage-text { flex: 1 1 280px; min-width: 0; }
+  h1 { font-size: 32px; font-weight: 600; letter-spacing: -.038em; line-height: 1.06; }
+  #state-detail { margin-top: 8px; color: rgb(255 255 255 / .74); overflow-wrap: anywhere; }
+  #state-hint { margin-top: 2px; font-size: 13px; color: rgb(255 255 255 / .5); }
+  .stats { display: flex; gap: 28px; }
+  .stats dt { font-size: 12px; font-weight: 560; letter-spacing: .04em; text-transform: uppercase; color: rgb(255 255 255 / .5); }
+  .stats dd { margin-top: 2px; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #run {
+    flex: none; min-width: 150px; min-height: 52px; padding: 0 28px; border-radius: 12px; font-size: 16px; font-weight: 600;
+    color: #15171e; border: 1px solid #c9790d; background: linear-gradient(#ffcf6a, #e0901a);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .4), 0 8px 22px -10px rgb(224 144 26 / .7);
+  }
+  .stage[data-status="running"] #run, .stage[data-status="stopping"] #run {
+    border-color: #dce2e9; background: linear-gradient(#ffffff, #dce2e9); box-shadow: inset 0 1px 0 #ffffff, 0 8px 22px -10px rgb(0 0 0 / .6);
+  }
+
+  #alert { margin-top: 16px; padding: 12px 16px; border-radius: 12px; background: var(--glass); border: 1px solid var(--glass-edge); border-left: 4px solid var(--bad); }
+  #alert:empty { display: none; }
+
+  .columns { display: grid; gap: 20px; margin-top: 20px; align-items: start; }
+  @media (min-width: 980px) {
+    .columns { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+    .columns > .panel { position: sticky; top: 84px; }  /* the output stays in view beside the settings */
+  }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 20px; }
+  .panel { display: grid; gap: 14px; min-width: 0; padding: 20px; border-radius: 18px; background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow-soft); }
+  .kicker { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 560; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); }
+  .kicker::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--gold); }
+
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .55; }
+  .button { padding: 8px 14px; border-radius: 9px; font-size: 13px; font-weight: 600; background: var(--button); border: 1px solid var(--line-2); white-space: nowrap; }
+  .link { justify-self: start; padding: 0; border: 0; background: none; font-size: 13px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+  input[type="text"], input[type="url"], input[type="number"], input[type="password"], select, textarea {
+    width: 100%; padding: 9px 11px; font-size: 14.5px; background: var(--field); border: 1px solid var(--line-2); border-radius: 9px;
+  }
+  select.pill { width: auto; padding: 0 12px; border-radius: 999px; }
+  textarea { resize: vertical; min-height: 4.4em; }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+  label { display: block; }
+  .field { display: grid; gap: 5px; min-width: 0; }
+  .field > span, .hint { font-size: 13px; color: var(--ink-2); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > :first-child { flex: 1; min-width: 0; }
+  .choice { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 6px; align-items: start; }
+  .choice input[type="radio"] { margin: 5px 0 0; accent-color: var(--gold); }
+  .choice .detail { grid-column: 2; min-width: 0; display: grid; gap: 6px; }
+  .choice.off { opacity: .55; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: end; }
+  details > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+  details[open] > summary { margin-bottom: 12px; }
+  details > .grid + .hint { margin-top: 8px; }
+  .ok { color: var(--good); }
+  .bad { color: var(--bad); }
+  .mono, #log, #command { font: 12.5px/1.5 ui-monospace, "JetBrains Mono", "Cascadia Mono", "DejaVu Sans Mono", Consolas, monospace; }
+  #command { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--field); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+
+  .output-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+  .check input { accent-color: var(--gold); }
+  #log {
+    margin: 0; height: clamp(18rem, calc(100vh - 21rem), 60rem); overflow: auto; padding: 12px 14px;
+    background: var(--field); border: 1px solid var(--line); border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  #log:empty::before { content: attr(data-empty); color: var(--ink-3); font: 14px/1.6 var(--font); }
+
+  footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 28px 0 36px; font-size: 13px; color: var(--ink-3); }
+  @media (max-width: 640px) {
+    .wrap { padding: 0 16px; }
+    .stage { padding: 22px; }
+    h1 { font-size: 26px; }
+    #run { width: 100%; }
+    .stats { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-row">
+    <span class="brand">Lumine <b>2</b></span>
+    <span class="nav-title" data-i18n="app.title">Control panel</span>
+    <span class="spacer"></span>
+    <div class="seg" id="theme" role="group" aria-label="Theme" data-i18n-aria="theme.label">
+      <button type="button" data-theme-choice="system" data-i18n="theme.system">Auto</button>
+      <button type="button" data-theme-choice="light" data-i18n="theme.light">Light</button>
+      <button type="button" data-theme-choice="dark" data-i18n="theme.dark">Dark</button>
+    </div>
+    <select id="language" class="pill" aria-label="Language" data-i18n-aria="language.label"></select>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="stage" id="stage" data-status="loading">
+    <span class="lamp" aria-hidden="true"></span>
+    <div class="stage-text" aria-live="polite">
+      <h1 id="state-title" data-i18n="state.loading">Loading</h1>
+      <p id="state-detail"></p>
+      <p id="state-hint" data-i18n="hint.hotkey" hidden></p>
+    </div>
+    <dl class="stats" id="stats" hidden>
+      <div><dt data-i18n="stat.game">Game</dt><dd id="stat-game"></dd></div>
+      <div><dt data-i18n="stat.time">Time</dt><dd id="stat-time"></dd></div>
+      <div><dt data-i18n="stat.steps">Steps</dt><dd id="stat-steps"></dd></div>
+    </dl>
+    <button id="run" type="button" disabled data-i18n="button.start">Start</button>
+  </section>
+
+  <p id="alert" role="alert"></p>
+
+  <div class="columns">
+    <form id="settings">
+      <fieldset id="fields">
+        <section class="panel">
+          <h2 class="kicker" data-i18n="game.heading">Game</h2>
+          <label class="field"><span data-i18n="game.prompt">Prompt for the game you opened</span>
+            <select id="game"></select>
+          </label>
+          <label class="field"><span data-i18n="game.instruction">What the model should do</span>
+            <textarea id="instruction" rows="2" spellcheck="false"></textarea>
+          </label>
+          <button type="button" class="link" id="reset-instruction" data-i18n="game.reset">Use the default instruction</button>
+        </section>
+
+        <section class="panel">
+          <h2 class="kicker" data-i18n="window.heading">Game window</h2>
+          <div class="choice" id="choice-window">
+            <input type="radio" name="target" id="target-window" value="window">
+            <label for="target-window" data-i18n="window.pick">Pick it from the open windows</label>
+            <div class="detail">
+              <div class="row">
+                <select id="window" aria-label="Game window" data-i18n-aria="window.heading"></select>
+                <button type="button" class="button" id="refresh" data-i18n="window.refresh">Refresh list</button>
+              </div>
+              <p class="hint" id="window-hint"></p>
+            </div>
+          </div>
+          <div class="choice" id="choice-process">
+            <input type="radio" name="target" id="target-process" value="process">
+            <label for="target-process" data-i18n="window.process">Find it by the name of its executable</label>
+            <div class="detail">
+              <input type="text" id="process" aria-label="Find it by the name of its executable" data-i18n-aria="window.process" placeholder="Cyberpunk2077.exe" spellcheck="false">
+            </div>
+          </div>
+          <div class="choice">
+            <input type="radio" name="target" id="target-manual" value="manual">
+            <label for="target-manual" data-i18n="window.manual">Use the window in front when the countdown ends</label>
+            <p class="detail hint" data-i18n="window.manual.hint">Switch to the game yourself during the countdown.</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2 class="kicker" data-i18n="server.heading">Model server</h2>
+          <div class="row">
+            <input type="url" id="server" aria-label="Model server address" data-i18n-aria="server.address" placeholder="http://127.0.0.1:8000" spellcheck="false">
+            <button type="button" class="button" id="check" data-i18n="server.check">Check connection</button>
+          </div>
+          <p class="hint" id="server-status"></p>
+          <details id="model-options">
+            <summary data-i18n="model.heading">Model options</summary>
+            <div class="grid">
+              <label class="field"><span data-i18n="model.name">Model name</span>
+                <input type="text" id="model-name" spellcheck="false">
+              </label>
+              <label class="field"><span data-i18n="model.timeout">Request timeout (seconds)</span>
+                <input type="number" id="timeout" min="1" max="3600" step="1">
+              </label>
+              <label class="field"><span data-i18n="model.tokens">Maximum tokens per reply</span>
+                <input type="number" id="tokens" min="1" max="100000" step="1">
+              </label>
+              <label class="field"><span data-i18n="model.key">API key</span>
+                <input type="password" id="api-key" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+            <p class="hint" data-i18n="model.key.hint">Optional and not saved. Leave empty to use MODEL_API_KEY from the environment or .env.</p>
+          </details>
+        </section>
+
+        <section class="panel">
+          <h2 class="kicker" data-i18n="run.heading">Run options</h2>
+          <div class="grid">
+            <label class="field"><span data-i18n="run.countdown">Countdown (seconds)</span>
+              <input type="number" id="delay" min="0" max="600" step="1" value="5">
+            </label>
+            <label class="field"><span data-i18n="run.steps">Step limit (0 = none)</span>
+              <input type="number" id="steps" min="0" step="1" value="0">
+            </label>
+            <label class="field" id="monitor-field"><span data-i18n="run.monitor">Monitor (1 = primary)</span>
+              <input type="number" id="monitor" min="1" max="16" step="1" value="1">
+            </label>
+            <label class="field"><span data-i18n="run.log">Log file name (optional)</span>
+              <input type="text" id="log-name" placeholder="cyberpunk2077_run1" spellcheck="false">
+            </label>
+          </div>
+          <p class="hint" id="session-note" data-i18n="run.wayland" hidden></p>
+          <button type="button" class="button" id="copy" data-i18n="run.copy" style="justify-self: start">Copy as command line</button>
+          <pre id="command" hidden></pre>
+        </section>
+      </fieldset>
+    </form>
+
+    <section class="panel">
+      <div class="output-head">
+        <h2 class="kicker" data-i18n="output.heading">Client output</h2>
+        <label class="check"><input type="checkbox" id="show-steps" checked><span data-i18n="output.steps">Show step details</span></label>
+      </div>
+      <pre id="log" tabindex="0" aria-label="Client output" data-i18n-aria="output.heading" data-empty=""></pre>
+    </section>
+  </div>
+
+  <footer>
+    <span><span class="brand" style="font-size: 14px">Lumine <b>2</b></span></span>
+    <button type="button" class="button" id="quit" data-i18n="footer.close">Close the control panel</button>
+  </footer>
+</main>
+
+<script>
+"use strict";
+const token = new URLSearchParams(location.search).get("token") || "";
+const $ = (id) => document.getElementById(id);
+const STORE = "lumine2-panel";
+const STEP_LINE = /^\[[^\]]+\] Step: \d+,/;
+const LOG_LIMIT = 1500;
+// Setting names in validation errors, mapped to the labels shown on the page.
+const FIELD_LABELS = {
+  start_delay: "run.countdown", max_steps: "run.steps", monitor_index: "run.monitor", log_name: "run.log",
+  request_timeout: "model.timeout", max_tokens: "model.tokens", model_name: "model.name", api_key: "model.key",
+};
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+
+let options = { games: [], strings: {}, defaults: {} };
+let strings = {};
+let lang = "en";
+let saved = { instructions: {}, processNames: {} };
+let state = { status: "idle", run: 0 };
+let loaded = false, closed = false, timer = null;
+let nextLine = 0, shownRun = 0, lines = [];
+let windowsResult = { windows: [] }, serverResult = null, alertState = null;
+
+function t(key, params) {
+  const text = (strings[lang] || {})[key] ?? (strings.en || {})[key] ?? key;
+  return params ? text.replace(/\{(\w+)\}/g, (match, name) => params[name] ?? match) : text;
+}
+
+async function api(path, body) {
+  const request = { headers: { "X-Lumine-Token": token } };
+  if (body !== undefined) {
+    request.method = "POST";
+    request.headers["Content-Type"] = "application/json";
+    request.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, request);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || `The control panel answered with status ${response.status}.`);
+    error.info = { code: data.code, details: data.details || {} };
+    throw error;
+  }
+  return data;
+}
+
+// The translation for an error the panel refused with, or its English text.
+function errorText(error) {
+  const info = error.info || {};
+  const key = `error.${info.code}`;
+  if ((strings.en || {})[key] === undefined) return error.message;
+  const details = { ...info.details };
+  if (details.field) details.field = t(FIELD_LABELS[details.field] || details.field);
+  return t(key, details);
+}
+
+function remember() {
+  const game = $("game").value;
+  Object.assign(saved, {
+    game, target: target(), server: $("server").value, delay: $("delay").value, steps: $("steps").value,
+    monitor: $("monitor").value, modelName: $("model-name").value, timeout: $("timeout").value,
+    tokens: $("tokens").value, showSteps: $("show-steps").checked, lang,
+  });
+  if (game) { saved.instructions[game] = $("instruction").value; saved.processNames[game] = $("process").value; }
+  try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (error) { /* settings just are not kept */ }
+}
+
+function restore() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORE) || "{}");
+    if (stored && typeof stored === "object") saved = { ...saved, ...stored };
+  } catch (error) { /* start from the defaults */ }
+  saved.instructions = saved.instructions || {}; saved.processNames = saved.processNames || {};
+}
+
+function applyTheme() {
+  const choice = ["light", "dark"].includes(saved.theme) ? saved.theme : "system";
+  document.documentElement.dataset.theme = choice === "system" ? (darkQuery.matches ? "dark" : "light") : choice;
+  for (const button of document.querySelectorAll("[data-theme-choice]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.themeChoice === choice));
+  }
+}
+
+// The saved language, else the browser's first language the panel knows, else English.
+function pickLanguage() {
+  const known = Object.keys(strings);
+  if (known.includes(saved.lang)) return saved.lang;
+  for (const wanted of navigator.languages || [navigator.language || "en"]) {
+    const exact = known.find((code) => code.toLowerCase() === wanted.toLowerCase());
+    const base = known.find((code) => code.split("-")[0].toLowerCase() === wanted.split("-")[0].toLowerCase());
+    if (exact || base) return exact || base;
+  }
+  return "en";
+}
+
+function applyLanguage() {
+  document.documentElement.lang = lang;
+  document.title = `Lumine 2 – ${t("app.title")}`;
+  for (const element of document.querySelectorAll("[data-i18n]")) element.textContent = t(element.dataset.i18n);
+  for (const element of document.querySelectorAll("[data-i18n-aria]")) element.setAttribute("aria-label", t(element.dataset.i18nAria));
+  $("log").dataset.empty = t("output.empty");
+  renderWindows(); renderServer(); renderAlert(); render();
+}
+
+const target = () => (document.querySelector('input[name="target"]:checked') || {}).value || "";
+const gameOptions = () => options.games.find((game) => game.name === $("game").value) || {};
+
+function showGame() {
+  const game = gameOptions();
+  $("instruction").value = saved.instructions[game.name] || game.instruction || "";
+  $("process").value = saved.processNames[game.name] || game.process_name || "";
+  preselectWindow();
+}
+
+function preselectWindow() {
+  const list = $("window");
+  if (list.value) return;
+  const wanted = $("process").value.trim().toLowerCase();
+  const match = wanted && [...list.options].find((option) => option.dataset.process === wanted);
+  if (match) list.value = match.value;
+}
+
+async function loadWindows() {
+  try { windowsResult = await api("/api/windows"); } catch (error) { windowsResult = { windows: [], error: error.message }; }
+  renderWindows();
+}
+
+function renderWindows() {
+  const list = $("window"), previous = list.value, found = windowsResult.windows || [];
+  list.replaceChildren(new Option(t(found.length ? "window.choose" : "window.none"), ""));
+  for (const entry of found) {
+    const owner = entry.process || entry.wm_class;
+    const option = new Option((entry.title || t("window.untitled")) + (owner ? `  (${owner})` : ""), String(entry.id));
+    option.dataset.process = (entry.process || "").toLowerCase();
+    list.add(option);
+  }
+  if ([...list.options].some((option) => option.value === previous)) list.value = previous;
+  preselectWindow();
+  const usable = !windowsResult.error;
+  for (const id of ["choice-window", "choice-process"]) $(id).classList.toggle("off", !usable);
+  $("target-window").disabled = $("target-process").disabled = !usable;
+  if (!usable && target() !== "manual") $("target-manual").checked = true;
+  $("window-hint").textContent = windowsResult.error || t(options.platform === "windows" ? "window.hint.windows" : "window.hint.linux");
+}
+
+async function checkServer() {
+  serverResult = { checking: true }; renderServer();
+  try { serverResult = await api("/api/check-server", { server_url: $("server").value }); }
+  catch (error) { serverResult = { ok: false, text: errorText(error) }; }
+  renderServer();
+}
+
+function renderServer() {
+  const status = $("server-status"), result = serverResult;
+  status.className = "hint" + (!result || result.checking ? "" : result.ok ? " ok" : " bad");
+  status.textContent = !result ? "" : result.checking ? t("server.checking")
+    : result.text || t(`server.${result.code}`, { address: result.address });
+}
+
+function renderAlert() {
+  $("alert").textContent = !alertState ? "" : alertState.key ? t(alertState.key, alertState.params) : alertState.text;
+}
+
+function clock(seconds) {
+  const total = Math.max(0, Math.floor(seconds)), hours = Math.floor(total / 3600), minutes = Math.floor(total % 3600 / 60);
+  const tail = String(total % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${tail}` : `${minutes}:${tail}`;
+}
+
+function render() {
+  const running = state.status === "running", stopping = state.status === "stopping";
+  const failed = state.run > 0 && state.exit_code !== null && state.exit_code !== 0;
+  const status = !loaded ? "loading" : closed ? "closed" : running ? "running" : stopping ? "stopping"
+    : !state.run ? "ready" : failed ? "failed" : "stopped";
+  $("stage").dataset.status = status;
+  $("state-title").textContent = t(`state.${status}`);
+  // While it runs, the client's latest message says what is going on right now.
+  const live = (running || status === "failed") && state.message;
+  $("state-detail").textContent = status === "loading" ? "" : live ? state.message : t(`state.${status}.detail`);
+  $("state-hint").hidden = !running;
+  $("stats").hidden = !state.run || status === "closed";
+  if (state.run) {
+    $("stat-game").textContent = state.game || "";
+    $("stat-time").textContent = clock((state.ended_at || Date.now() / 1000) - state.started_at);
+    $("stat-steps").textContent = String(state.steps || 0);
+  }
+  const button = $("run");
+  button.textContent = t(running ? "button.stop" : stopping ? "button.stopping" : "button.start");
+  button.disabled = !loaded || closed || stopping || (!running && !options.games.length);
+  $("fields").disabled = !loaded || closed || running || stopping;
+  $("quit").disabled = closed;
+}
+
+function renderLog() {
+  const log = $("log"), follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
+  const shown = $("show-steps").checked ? lines : lines.filter((line) => !STEP_LINE.test(line));
+  log.textContent = shown.length ? shown.join("\n") + "\n" : "";
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+
+function appendLog(fresh) {
+  if (!fresh.length) return;
+  lines.push(...fresh);
+  if (lines.length > LOG_LIMIT) lines = lines.slice(-LOG_LIMIT);
+  renderLog();
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (closed) return;
+  try {
+    let fresh = await api(`/api/state?after=${nextLine}`);
+    if (fresh.run !== shownRun) {   // a new run: show its output from the top
+      shownRun = fresh.run; lines = []; renderLog();
+      fresh = await api("/api/state?after=0");
+    }
+    state = fresh; nextLine = fresh.next_line; appendLog(fresh.lines);
+    render();
+  } catch (error) {
+    closed = true; alertState = { key: "state.unreachable" };
+    renderAlert(); render();
+    return;
+  }
+  timer = setTimeout(poll, state.status === "idle" ? 1500 : 400);
+}
+
+function numberOrNull(id) { return $(id).value.trim() === "" ? null : Number($(id).value); }
+
+function settings() {
+  return {
+    game: $("game").value, instruction: $("instruction").value, target: target(),
+    window_id: Number($("window").value) || null, process_name: $("process").value,
+    server_url: $("server").value, start_delay: numberOrNull("delay"), max_steps: numberOrNull("steps"),
+    monitor_index: numberOrNull("monitor"), log_name: $("log-name").value.trim() || null,
+    model_name: $("model-name").value.trim() || null, request_timeout: numberOrNull("timeout"),
+    max_tokens: numberOrNull("tokens"), api_key: $("api-key").value || null,
+  };
+}
+
+async function runOrStop() {
+  alertState = null; renderAlert();
+  try {
+    if (state.status === "running") { state = await api("/api/stop", {}); }
+    else { remember(); state = await api("/api/start", settings()); }
+    render(); poll();
+  } catch (error) { alertState = { text: errorText(error) }; renderAlert(); }
+}
+
+async function copyCommand() {
+  alertState = null; renderAlert();
+  try {
+    const { command } = await api("/api/command", settings());
+    $("command").textContent = command; $("command").hidden = false;
+    try {
+      await navigator.clipboard.writeText(command);
+      $("copy").textContent = t("run.copied");
+      setTimeout(() => { $("copy").textContent = t("run.copy"); }, 2000);
+    } catch (error) { /* the command is shown and selectable instead */ }
+  } catch (error) { alertState = { text: errorText(error) }; renderAlert(); }
+}
+
+async function quit() {
+  try { await api("/api/quit", {}); } catch (error) { /* it is going away either way */ }
+  closed = true; clearTimeout(timer); render();
+}
+
+async function start() {
+  restore(); applyTheme();
+  try { options = await api("/api/options"); }
+  catch (error) { $("state-title").textContent = error.message; return; }
+  strings = options.strings; lang = pickLanguage(); loaded = true;
+  for (const [code, table] of Object.entries(strings)) $("language").add(new Option(table._name || code, code));
+  $("language").value = lang;
+  if (options.config_error) alertState = { key: "config.error", params: { message: options.config_error } };
+
+  for (const game of options.games) $("game").add(new Option(game.name, game.name));
+  if (options.games.some((game) => game.name === saved.game)) $("game").value = saved.game;
+  const defaults = options.defaults;
+  $("server").value = saved.server || defaults.server_url;
+  $("model-name").placeholder = defaults.model_name; $("timeout").placeholder = defaults.request_timeout;
+  $("tokens").placeholder = defaults.max_tokens;
+  for (const [id, key] of [["delay", "delay"], ["steps", "steps"], ["monitor", "monitor"], ["model-name", "modelName"],
+                           ["timeout", "timeout"], ["tokens", "tokens"]]) if (saved[key]) $(id).value = saved[key];
+  if (saved.showSteps === false) $("show-steps").checked = false;
+  if (saved.modelName || saved.timeout || saved.tokens) $("model-options").open = true;
+  const wayland = options.session === "wayland";
+  $("monitor-field").hidden = wayland; $("session-note").hidden = !wayland;
+  (document.querySelector(`input[name="target"][value="${saved.target}"]`) || $("target-window")).checked = true;
+  showGame();
+  applyLanguage();
+  await loadWindows();
+
+  $("settings").addEventListener("submit", (event) => event.preventDefault());
+  $("settings").addEventListener("change", remember);
+  $("game").addEventListener("change", () => { $("window").value = ""; showGame(); remember(); });
+  $("reset-instruction").addEventListener("click", () => { $("instruction").value = gameOptions().instruction || ""; remember(); });
+  $("refresh").addEventListener("click", loadWindows);
+  $("window").addEventListener("change", () => { if ($("window").value) $("target-window").checked = true; });
+  $("process").addEventListener("input", () => { $("target-process").checked = true; });
+  $("check").addEventListener("click", checkServer);
+  $("copy").addEventListener("click", copyCommand);
+  $("run").addEventListener("click", runOrStop);
+  $("quit").addEventListener("click", quit);
+  $("show-steps").addEventListener("change", () => { remember(); renderLog(); });
+  $("language").addEventListener("change", () => { lang = $("language").value; remember(); applyLanguage(); });
+  for (const button of document.querySelectorAll("[data-theme-choice]")) {
+    button.addEventListener("click", () => { saved.theme = button.dataset.themeChoice; remember(); applyTheme(); });
+  }
+  darkQuery.addEventListener("change", applyTheme);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.status === "idle" && !closed) loadWindows(); });
+  checkServer();
+  poll();
+}
+start();
+</script>
+</body>
+</html>
