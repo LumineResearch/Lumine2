@@ -290,6 +290,9 @@ class PagedFP8Backend(KVCacheBackend):
                 sm_scale=self.sm_scale, max_seqlen_q=T, kv_tile_ranges=ex._pf_ranges, lse=lse,
             )
             return o.unsqueeze(0) if nc == 1 else _pkv.merge_split_kv(o, lse, T, nc)
+        if self.arch.is_rocm:
+            from sash.kernels.sdpa_attn import prefill_attn_fp8_paged
+            return prefill_attn_fp8_paged(q, kc, vc, kv_start, self.sm_scale)
         k_all = _pkv.paged_gather_tokens(kc, 0, end).to(self.dtype)
         v_all = _pkv.paged_gather_tokens(vc, 0, end).to(self.dtype)
         return flash_attn_func(q, k_all, v_all, causal=True)

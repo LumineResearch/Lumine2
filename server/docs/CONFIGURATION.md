@@ -200,7 +200,7 @@ Action-frame windows, retained thoughts and cache maintenance. Frame counts here
 
 ## C. Sampling
 
-Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).
+Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).
 
 ### Common Settings
 
@@ -512,7 +512,7 @@ KV cache precision, attention backends and architecture-specific kernel switches
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper), fa2 (other NVIDIA GPUs), or sdpa (AMD ROCm /<wbr> portable). Default: sdpa on ROCm, fa3 on SM90, fa2 elsewhere.</td>
     </tr>
   </tbody>
 </table>

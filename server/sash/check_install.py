@@ -220,17 +220,31 @@ def main():
         flash_attn_func,
         flash_attn_with_kvcache,
     )
-    for name in ('torchvision', 'transformers', 'fla', 'causal_conv1d', 'fastapi', 'uvicorn'):
+    is_rocm = getattr(torch.version, "hip", None) is not None
+    required_modules = ['torchvision', 'transformers', 'fla', 'fastapi', 'uvicorn']
+    if not is_rocm:
+        required_modules.append('causal_conv1d')
+    for name in required_modules:
         importlib.import_module(name)
     # The third-party symbols the server imports; fail here rather than at model load.
     from transformers import AutoProcessor, AutoTokenizer  # noqa: F401
     from transformers.image_processing_utils_fast import SizeDict  # noqa: F401
     from fla.ops.gated_delta_rule import chunk_gated_delta_rule  # noqa: F401
-    from causal_conv1d import causal_conv1d_fn  # noqa: F401
-    packages = ('torch', 'torchvision', 'triton', 'transformers', 'flash-linear-attention',
-                'causal-conv1d', 'flash_attn_3')
-    versions = {p: importlib.metadata.version(p) for p in packages if p != 'flash_attn_3' or ATTENTION_BACKEND == 'fa3'}
+    from sash.kernels.conv1d_backend import HAS_NATIVE_CAUSAL_CONV1D, causal_conv1d_fn  # noqa: F401
+    packages = ['torch', 'torchvision', 'triton', 'transformers', 'flash-linear-attention']
+    if HAS_NATIVE_CAUSAL_CONV1D:
+        packages.append('causal-conv1d')
+    if ATTENTION_BACKEND == 'fa3':
+        packages.append('flash_attn_3')
+    versions = {}
+    for p in packages:
+        try:
+            versions[p] = importlib.metadata.version(p)
+        except importlib.metadata.PackageNotFoundError:
+            versions[p] = None
     result = dict(python=sys.version.split()[0], machine=platform.machine(), packages=versions,
+                  rocm_hip=getattr(torch.version, "hip", None),
+                  causal_conv1d_backend='native' if HAS_NATIVE_CAUSAL_CONV1D else 'torch_fallback',
                   attention_module=flash_attn_func.__module__, defaults=config.snapshot())
     sm120_ready = False
     if not args.imports_only:
@@ -250,6 +264,8 @@ def main():
         result['arch_profile'] = {
             'arch_name': arch.arch_name,
             'sm_count': arch.sm_count,
+            'is_rocm': arch.is_rocm,
+            'supports_fp8_mm': arch.supports_fp8_mm,
             'kv_backend_kind': arch.kv_backend_kind,
             'decode_nsplit': arch.decode_nsplit,
             'unified_decode_graph': arch.unified_decode_graph,
