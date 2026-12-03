@@ -216,7 +216,7 @@ class PagedFP8Backend(KVCacheBackend):
         dtype: torch.dtype,
     ):
         super().__init__(arch, q_heads, kv_heads, head_dim, dtype)
-        self.uses_sm120_prefill = arch.is_sm120
+        self.uses_sm120_prefill = arch.use_sm120_prefill
 
     def init_executor_state(self, ex, max_seq_len: int, device) -> None:
         from sash.kernels import paged_kv as _pkv

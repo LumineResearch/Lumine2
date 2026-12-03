@@ -7,6 +7,7 @@ Replaces scattered `_is_sm90_device`, `_IS_SM90`, and ad-hoc capability caches.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from sash import config
 import torch
 
@@ -79,6 +80,11 @@ class ArchProfile:
     @property
     def is_sm120(self) -> bool:
         return self.capability == (12, 0)
+
+    @property
+    def use_sm120_prefill(self) -> bool:
+        # The specialized prefill kernel uses the Linux CuTeDSL stack.
+        return self.is_sm120 and sys.platform != "win32"
 
 
 def resolve_arch_profile(

@@ -46,6 +46,7 @@
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
 | **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2） | 3.13 | NVIDIA **RTX 5090** 或 **H100**（目前仅在这两款显卡上完成适配与测试，其他型号不保证可用）；CUDA **13.0 / 13.3**；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
+| **服务端（Windows 原生）** | Windows x64 | 3.13 | 支持 CUDA 13.0 的 NVIDIA 驱动，GPU 计算能力 8.9 及以上。默认上下文建议至少 16 GB 显存。 |
 | **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
@@ -59,6 +60,23 @@
 <a id="quick-start"></a>
 
 ## 快速开始
+
+<a id="windows-native"></a>
+
+### Windows 原生（PowerShell）
+
+在项目根目录打开 PowerShell，使用支持 CUDA 13.0 的 NVIDIA Windows 驱动和 `uv`。将 `-ModelPath` 指向已下载的模型权重目录。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
+```
+
+首次安装、显卡要求和健康检查见[Windows 原生安装指南](server/docs/INSTALL.zh-CN.md#windows-native)。服务就绪后继续[安装并运行客户端](#play)。
+
+<a id="wsl2"></a>
+
+### WSL2 或独立 Linux 主机
 
 以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。
 

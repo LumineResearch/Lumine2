@@ -7,6 +7,12 @@ Real-time inference and an OpenAI-compatible API for Lumine 2, built on Qwen3.5-
 
 <a id="deployment"></a>
 
+**Native Windows installation**
+
+Run `server/install.ps1` and `server/start.ps1` from PowerShell on Windows x64. The installer sets up Windows builds of PyTorch, Triton and FlashAttention 2 in `server/.venv-windows/`. See the [native Windows installation guide](docs/INSTALL.md#windows-native) for the commands.
+
+**Linux / WSL2 installation (Bash)**
+
 **Requirements:** Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3 · NVIDIA RTX 5090 (SM120) / H100 (SM90); other GPUs are not guaranteed.
 
 <details>

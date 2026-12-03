@@ -16,7 +16,7 @@ from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatur
 from pathlib import Path
 from safetensors.torch import load_file
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
-from causal_conv1d import causal_conv1d_fn
+from sash.kernels.causal_conv import causal_conv1d_fn
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.attention_backend import (
     ATTENTION_BACKEND,  # reported by the server's /health
@@ -75,7 +75,7 @@ DTYPE  = torch.bfloat16
 # ── geometry (derived from model config) ──────────────────────────────────────
 def _load_geometry(model_path):
     import json
-    cfg  = json.load(open(Path(model_path) / "config.json"))
+    cfg = json.loads((Path(model_path) / "config.json").read_text(encoding="utf-8"))
     lm   = cfg.get("text_config", cfg)
     rope = lm.get("rope_parameters", {})
 
@@ -223,6 +223,10 @@ def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
 _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
 
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
+    # Use the tensor-scale cuBLAS path verified by the Windows installer.
+    # Ada also needs this epilogue for short prefill on Linux.
+    if sys.platform == "win32" or _ARCH_PROFILE.capability == (8, 9):
+        return True
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
@@ -363,7 +367,7 @@ def _load_draft_head(w, lm_fp8_full=None, lm_s_full=None, tp_rank: int = 0, tp_s
     if not p.exists():
         print(f"[draft head] {p} not found — using the full {VOCAB}-row lm_head")
         return
-    meta = json.load(open(p))
+    meta = json.loads(Path(p).read_text(encoding="utf-8"))
     ids  = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -401,7 +405,7 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
         p = config.ROOT / p
     if not p.exists():
         return
-    meta = json.load(open(p))
+    meta = json.loads(Path(p).read_text(encoding="utf-8"))
     ids = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[reasoning draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -542,7 +546,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     vp = "model.visual."
     if any(k.startswith(vp) for k in sd):
         import json
-        vcfg         = json.load(open(Path(path) / "config.json")).get("vision_config", {})
+        vcfg = json.loads((Path(path) / "config.json").read_text(encoding="utf-8")).get("vision_config", {})
         w.vit        = W()
         w.vit.hidden = vcfg["hidden_size"]        # 768 (0.8B) or 1152 (9B)
         w.vit.heads  = vcfg["num_heads"]          # 12 or 16

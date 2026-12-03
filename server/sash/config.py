@@ -301,7 +301,9 @@ def validate(environ=None) -> None:
 # ── defaults ─────────────────────────────────────────────────────────────────
 
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper, so it cannot be the default everywhere."""
+    """The Windows installer ships FA2; the Linux Hopper installer also builds FA3."""
+    if sys.platform == "win32":
+        return "fa2"
     try:
         import torch
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
@@ -344,8 +346,8 @@ _DOC_SECTIONS = (
      "Action-frame windows, retained thoughts and cache maintenance. Frame counts here are distinct from the token capacity set by MAX_LEN.",
      "控制动作帧窗口、保留的思考轮数和缓存整理。这里的帧数窗口与 MAX_LEN 的 token 容量是不同的限制。"),
     (SAMPLING, "sampling", "Sampling", "采样",
-     "Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).",
-     "分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。"),
+     "Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).",
+     "分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。"),
     (MTP, "mtp", "Speculative Decoding (MTP)", "推测解码（MTP）",
      "Draft vocabularies, proposal temperatures, draft hops and MTP cache management.",
      "查询草稿词表、提议温度、草稿跳数和 MTP 缓存管理参数。"),
@@ -356,8 +358,10 @@ _DOC_SECTIONS = (
      "Request output limits, image-echo permissions, CPU threads and startup warmup. Host, port and session flags are listed in the [CLI reference](#command-line).",
      "设置请求输出上限、图像回传权限、CPU 线程数和启动预热。监听地址、端口及会话选项见[命令行参数](#command-line)。"),
     (HARDWARE, "hardware", "KV Cache and Compute Backends", "KV 缓存与计算后端",
-     "KV cache precision, attention backends and architecture-specific kernel switches.",
-     "选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。"),
+     "KV cache precision, attention backends and architecture-specific kernel switches.\n\n"
+     "Native Windows defaults to FlashAttention 2. The GPU-specific defaults for ATTENTION_BACKEND below apply to Linux and WSL2.",
+     "选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。\n\n"
+     "Windows 原生环境默认使用 FlashAttention 2。下表中 ATTENTION_BACKEND 随 GPU 架构变化的默认值适用于 Linux 和 WSL2。"),
     (PARALLEL, "parallel", "Tensor Parallelism (TP2)", "双卡张量并行（TP2）",
      "GPU count, supported pairs and two-GPU execution options. TP_RANK is set by the runtime and should not be configured manually.",
      "设置 GPU 数量、双卡组合及并行执行选项。TP_RANK 由运行时设置，请勿手动修改。"),

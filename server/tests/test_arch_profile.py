@@ -63,8 +63,22 @@ class ArchProfileTests(unittest.TestCase):
         self.assertEqual(backend.kind, "paged_fp8")
         self.assertEqual(backend.kv_dtype_name, "paged_fp8")
         self.assertFalse(backend.is_sm90_contig_fp8)
-        self.assertTrue(backend.uses_sm120_prefill)
         self.assertEqual(backend.nsplit, 32)
+
+    def test_prefill_dispatch_on_windows_and_linux(self):
+        for platform, specialized in (("win32", False), ("linux", True)):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                profile = ap.resolve_arch_profile((12, 0), env={})
+                backend = make_kv_backend(profile, 16, 4, 256, torch.bfloat16)
+                self.assertEqual(backend.uses_sm120_prefill, specialized)
+                self.assertTrue(profile.is_sm120)
+
+    def test_attention_default_on_hopper(self):
+        with (patch.object(torch.cuda, "is_available", return_value=True),
+              patch.object(torch.cuda, "get_device_capability", return_value=(9, 0))):
+            for platform, expected in (("win32", "fa2"), ("linux", "fa3")):
+                with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                    self.assertEqual(ap.config.recommended_backend(), expected)
 
     def test_generic_capability_defaults(self):
         for cap in ((8, 9), None):

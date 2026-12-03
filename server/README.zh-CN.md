@@ -7,6 +7,12 @@
 
 <a id="deployment"></a>
 
+**Windows 原生安装**
+
+在 Windows x64 的 PowerShell 中运行 `server/install.ps1` 和 `server/start.ps1`。安装程序使用 Windows 版 PyTorch、Triton 和 FlashAttention 2，在 `server/.venv-windows/` 下准备服务端环境。具体命令见[Windows 原生安装指南](docs/INSTALL.zh-CN.md#windows-native)。
+
+**Linux / WSL2 安装（Bash）**
+
 **运行环境：** Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3 · NVIDIA RTX 5090（SM120）/ H100（SM90），其他型号不保证可用。
 
 <details>

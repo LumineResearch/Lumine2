@@ -490,6 +490,8 @@ Request output limits, image-echo permissions, CPU threads and startup warmup. H
 
 KV cache precision, attention backends and architecture-specific kernel switches.
 
+Native Windows defaults to FlashAttention 2. The GPU-specific defaults for ATTENTION_BACKEND below apply to Linux and WSL2.
+
 ### Common Settings
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">

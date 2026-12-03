@@ -15,6 +15,8 @@
 
 > 以下命令在 Windows 的 `client/` 目录执行。需要 Windows 和 Python 3.10+；默认在同一台电脑的 WSL2 中按[服务端指南](../../server/docs/INSTALL.zh-CN.md)启动 Server，游戏和 Client 在 Windows 中运行。
 
+使用 [Windows 原生服务端](../../server/docs/INSTALL.zh-CN.md#windows-native)时，客户端同样连接 `http://127.0.0.1:8000`。
+
 <a id="step-1"></a>
 
 ## 1. 安装依赖

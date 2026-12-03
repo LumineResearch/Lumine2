@@ -490,6 +490,8 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。
 
+Windows 原生环境默认使用 FlashAttention 2。下表中 ATTENTION_BACKEND 随 GPU 架构变化的默认值适用于 Linux 和 WSL2。
+
 ### 常用参数
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">

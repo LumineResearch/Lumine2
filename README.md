@@ -46,6 +46,7 @@
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
 | **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
+| **Server (native Windows)** | Windows x64 | 3.13 | NVIDIA GPU with compute capability 8.9 or later and a CUDA 13.0-capable driver. At least 16 GB VRAM recommended for the default context. |
 | **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
@@ -59,6 +60,23 @@
 <a id="quick-start"></a>
 
 ## Quick Start
+
+<a id="windows-native"></a>
+
+### Native Windows (PowerShell)
+
+Open PowerShell in the repository root with `uv` and a CUDA 13.0-capable NVIDIA Windows driver installed. Set `-ModelPath` to your downloaded checkpoint directory.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
+```
+
+See the [native Windows installation guide](server/docs/INSTALL.md#windows-native) for prerequisites and the health check. Once the server is ready, continue with [client setup](#play).
+
+<a id="wsl2"></a>
+
+### WSL2 or a separate Linux host
 
 On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)).
 

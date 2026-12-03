@@ -15,6 +15,8 @@
 
 > Run these commands from `client/` on Windows with Python 3.10+. By default, start Server in WSL2 on this same PC using the [server guide](../../server/docs/INSTALL.md); run the game and Client on Windows.
 
+The [native Windows server](../../server/docs/INSTALL.md#windows-native) uses the same client configuration. Connect to `http://127.0.0.1:8000` for either local setup.
+
 <a id="step-1"></a>
 
 ## 1. Install
