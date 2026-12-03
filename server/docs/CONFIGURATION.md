@@ -200,7 +200,7 @@ Action-frame windows, retained thoughts and cache maintenance. Frame counts here
 
 ## C. Sampling
 
-Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).
+Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).
 
 ### Common Settings
 
@@ -636,6 +636,12 @@ GPU count, supported pairs and two-GPU execution options. TP_RANK is set by the 
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Use system-scope fences in the P2P all-reduce. <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>TRANSPORT</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code> | <code style="white-space: normal; overflow-wrap: anywhere;">p2p</code> | <code style="white-space: normal; overflow-wrap: anywhere;">shm</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">TP2 collective transport: auto (NVLink/<wbr>CUDA P2P when supported, else zero-copy mapped host SHM), p2p, or shm. <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP_<wbr>RANK</code></td>

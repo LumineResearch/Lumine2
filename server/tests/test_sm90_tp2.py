@@ -16,6 +16,7 @@ from sash.kernels.tp2_p2p import (
     TP2Context,
     ipc_slab_layout,
     parse_visible_devices,
+    resolve_tp2_transport,
     shard_gdn_qkv,
     shard_vit_qkv,
     validate_nv12_pair,
@@ -24,8 +25,12 @@ from sash.kernels.tp2_p2p import (
 from sash.kernels.tp2_runtime import _pack_tensor_to_shm, _unpack_tensor_from_shm
 
 
+def _has_two_gpus() -> bool:
+    return bool(torch.cuda.is_available() and torch.cuda.device_count() >= 2)
+
+
 def _has_two_sm90_p2p_gpus() -> bool:
-    if not torch.cuda.is_available() or torch.cuda.device_count() < 2:
+    if not _has_two_gpus():
         return False
     return (
         torch.cuda.get_device_capability(0) == (9, 0)
@@ -35,9 +40,9 @@ def _has_two_sm90_p2p_gpus() -> bool:
     )
 
 
-def _dual_gpu_worker(rank: int, conn, mode: str, seed: int):
+def _dual_gpu_worker(rank: int, conn, mode: str, seed: int, transport: str = "p2p"):
     torch.cuda.set_device(rank)
-    ctx = TP2Context(rank=rank, device_idx=rank, peer_device_idx=1 - rank)
+    ctx = TP2Context(rank=rank, device_idx=rank, peer_device_idx=1 - rank, transport=transport)
     conn.send(ctx.ipc_handle)
     peer_handle = conn.recv()
     ctx.attach_peer(peer_handle)
@@ -231,6 +236,18 @@ class SM90TP2Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate_nv12_pair(["NVIDIA H100 NVL", "NVIDIA H100 NVL"], visible_ids=(0, 1), can_p2p=(True, False))
 
+        # Consumer non-P2P GPUs over mapped SHM are allowed cleanly
+        self.assertEqual(resolve_tp2_transport((True, True), "auto"), "p2p")
+        self.assertEqual(resolve_tp2_transport((False, False), "auto"), "shm")
+        self.assertEqual(resolve_tp2_transport((True, True), "shm"), "shm")
+        self.assertEqual(resolve_tp2_transport((False, False), "p2p"), "p2p")
+        validate_nv12_pair(
+            ["NVIDIA GeForce RTX 5060 Ti", "NVIDIA GeForce RTX 5060 Ti"],
+            visible_ids=(0, 1),
+            can_p2p=(False, False),
+            require_p2p=False,
+        )
+
     def test_arch_profile_tp2_nsplit_scales_to_66(self):
         prof = resolve_arch_profile((9, 0), sm_count=132, kv_heads=2, env={"TP_SIZE": "2"})
         self.assertEqual(prof.tp_size, 2)
@@ -342,7 +359,6 @@ class SM90TP2Tests(unittest.TestCase):
         self.assertEqual(seen_heads, [local_heads])
         self.assertEqual(mock_ctx.allreduce_bf16_.call_count, 2)
         self.assertTrue(torch.allclose(out, torch.full_like(out, 2.0)))
-
 
     def test_action_grammar_sparse_head_covers_upper_half_special_tokens(self):
         import os
@@ -592,12 +608,12 @@ class SM90TP2Tests(unittest.TestCase):
             shm.close()
             shm.unlink()
 
-    def _run_dual_gpu(self, mode: str, seed: int = 41):
+    def _run_dual_gpu(self, mode: str, seed: int = 41, transport: str = "p2p"):
         ctx = mp.get_context("spawn")
         p0, c0 = ctx.Pipe()
         p1, c1 = ctx.Pipe()
-        w0 = ctx.Process(target=_dual_gpu_worker, args=(0, c0, mode, seed))
-        w1 = ctx.Process(target=_dual_gpu_worker, args=(1, c1, mode, seed))
+        w0 = ctx.Process(target=_dual_gpu_worker, args=(0, c0, mode, seed, transport))
+        w1 = ctx.Process(target=_dual_gpu_worker, args=(1, c1, mode, seed, transport))
         w0.start(); w1.start()
         c0.close(); c1.close()
         try:
@@ -607,7 +623,7 @@ class SM90TP2Tests(unittest.TestCase):
             p1.send(h0)
             r0 = p0.recv()
             r1 = p1.recv()
-            w0.join(timeout=30); w1.join(timeout=30)
+            w0.join(timeout=60); w1.join(timeout=60)
             self.assertEqual(w0.exitcode, 0)
             self.assertEqual(w1.exitcode, 0)
             return r0, r1
@@ -618,22 +634,18 @@ class SM90TP2Tests(unittest.TestCase):
                     w.join(timeout=5)
             p0.close(); p1.close()
 
-    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
-    def test_p2p_fused_splitk_add_rms_norm_parity_and_latency(self):
-        r0, r1 = self._run_dual_gpu("fused_epilogue")
+    def _assert_fused_epilogue_results(self, tag: str, r0: dict, r1: dict) -> None:
         for r in (r0, r1):
             self.assertGreater(r["cos_fp8"], 0.999)
             self.assertGreater(r["cos_bf"], 0.9999)
             self.assertTrue(r["x_exact"])
         print(
-            f"[TP2 P2P] fused splitk+allreduce+rmsnorm+fp8: "
+            f"[TP2 {tag}] fused splitk+allreduce+rmsnorm+fp8: "
             f"fast(r0={r0['us_fast']:.2f} us, r1={r1['us_fast']:.2f} us) vs "
             f"strict(r0={r0['us_strict']:.2f} us, r1={r1['us_strict']:.2f} us)"
         )
 
-    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
-    def test_p2p_1000_replay_cuda_graph_monotonic_barrier(self):
-        r0, r1 = self._run_dual_gpu("graph_1000_replays")
+    def _assert_graph_1000_results(self, tag: str, r0: dict, r1: dict) -> None:
         self.assertTrue(r0["ok"] and r1["ok"])
         self.assertEqual(r1["tok"], 12345)
         self.assertEqual(r1["accepts"], [1, 1, 0])
@@ -644,19 +656,47 @@ class SM90TP2Tests(unittest.TestCase):
         # 64 layers * (2*0.125 + 2*0.25) = 64 * 0.75 = 48.0
         self.assertAlmostEqual(r0["x_val"], 48.0, places=1)
         self.assertAlmostEqual(r1["x_val"], 48.0, places=1)
-        print(f"[TP2 P2P] 1000x 64-layer graph replay OK in {r0['dt_ms']:.1f} ms ({r0['dt_ms']/1000:.3f} ms/step)")
+        print(f"[TP2 {tag}] 1000x 64-layer graph replay OK in {r0['dt_ms']:.1f} ms ({r0['dt_ms']/1000:.3f} ms/step)")
 
-    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
-    def test_p2p_prefill_fused_scaled_norm_and_vis_bcast(self):
-        r0, r1 = self._run_dual_gpu("prefill_fused_and_bcast")
+    def _assert_prefill_fused_results(self, tag: str, r0: dict, r1: dict) -> None:
         for r in (r0, r1):
             self.assertTrue(r["bcast_exact"])
             self.assertTrue(r["x_exact"])
             self.assertGreater(r["cos_fp8"], 0.999)
         print(
-            f"[TP2 P2P] 880x4096 vis bcast_bf16_: {r0['bcast_us']:.1f} us (bit-exact); "
+            f"[TP2 {tag}] 880x4096 vis bcast_bf16_: {r0['bcast_us']:.1f} us (bit-exact); "
             f"multi-chunk M=2300 fused scaled AR+RMSNorm+FP8 cos={r0['cos_fp8']:.6f}"
         )
+
+    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
+    def test_p2p_fused_splitk_add_rms_norm_parity_and_latency(self):
+        r0, r1 = self._run_dual_gpu("fused_epilogue", transport="p2p")
+        self._assert_fused_epilogue_results("P2P", r0, r1)
+
+    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
+    def test_p2p_1000_replay_cuda_graph_monotonic_barrier(self):
+        r0, r1 = self._run_dual_gpu("graph_1000_replays", transport="p2p")
+        self._assert_graph_1000_results("P2P", r0, r1)
+
+    @unittest.skipUnless(_has_two_sm90_p2p_gpus(), "Requires 2 SM90 NVLink P2P GPUs")
+    def test_p2p_prefill_fused_scaled_norm_and_vis_bcast(self):
+        r0, r1 = self._run_dual_gpu("prefill_fused_and_bcast", transport="p2p")
+        self._assert_prefill_fused_results("P2P", r0, r1)
+
+    @unittest.skipUnless(_has_two_gpus(), "Requires 2 CUDA GPUs")
+    def test_shm_fused_splitk_add_rms_norm_parity_and_latency(self):
+        r0, r1 = self._run_dual_gpu("fused_epilogue", transport="shm")
+        self._assert_fused_epilogue_results("SHM", r0, r1)
+
+    @unittest.skipUnless(_has_two_gpus(), "Requires 2 CUDA GPUs")
+    def test_shm_1000_replay_cuda_graph_monotonic_barrier(self):
+        r0, r1 = self._run_dual_gpu("graph_1000_replays", transport="shm")
+        self._assert_graph_1000_results("SHM", r0, r1)
+
+    @unittest.skipUnless(_has_two_gpus(), "Requires 2 CUDA GPUs")
+    def test_shm_prefill_fused_scaled_norm_and_vis_bcast(self):
+        r0, r1 = self._run_dual_gpu("prefill_fused_and_bcast", transport="shm")
+        self._assert_prefill_fused_results("SHM", r0, r1)
 
 
 if __name__ == "__main__":
