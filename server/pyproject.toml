@@ -25,7 +25,9 @@ dependencies = [
     "fla-core==0.5.0",
     "causal-conv1d==1.6.2.post1; sys_platform != 'win32'",
     "flash-attn==2.8.3; sys_platform != 'win32'",
-    "flash-attn==2.8.3+cu130torch2.12; sys_platform == 'win32'",
+    # Third-party CPython 3.13 x64 wheel. Both pip and uv verify the GitHub
+    # release asset digest. See docs/INSTALL.md for the ABI and provenance.
+    "flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.25/flash_attn-2.8.3%2Bcu130torch2.12-cp313-cp313-win_amd64.whl#sha256=9785f431f5504dce39869e8bea394219034d668f602bfcfa283fa0b588c74dcf ; sys_platform == 'win32'",
     "nvidia-cutlass-dsl==4.8.1; sys_platform != 'win32'",
     "apache-tvm-ffi==0.1.15.post2; sys_platform != 'win32'",
     "cuda-bindings==13.3.1; sys_platform != 'win32'",

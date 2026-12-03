@@ -20,11 +20,17 @@
 在 Windows x64 安装支持 CUDA 13.0 的 NVIDIA 驱动和 `uv`（`winget install --id astral-sh.uv -e`），并下载完整模型权重。重新打开 PowerShell，在项目根目录执行以下命令，将 `-ModelPath` 指向模型目录。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\server\install.ps1
-powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1 -ModelPath .\models\Lumine2
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ServerHost 127.0.0.1
 ```
 
 推理使用 FP8，需要计算能力 8.9 及以上的 NVIDIA GPU。安装程序准备 Python 3.13 x64 和 Windows 版 PyTorch、Triton、FlashAttention 2，并在本机验证算子。默认上下文建议至少 16 GB 显存，同机运行游戏需另留显存。
+
+Windows SM89 和 SM120 在预填充时会逐层将保留的 FP8 键值转为 BF16，历史越长，延迟与临时显存开销越大。完整 128K 上下文的实时性取决于硬件。
+
+Windows FlashAttention 2 wheel 由第三方 `mjun0812` 构建，安装需要信任该发布者。pip 和 uv 均使用项目元数据固定的 URL 和 SHA-256。手动安装时，先从 PyTorch cu130 索引安装 `torch==2.12.0+cu130` 和 `torchvision==0.27.0+cu130`，再在 `server/` 运行 `python -m pip install -e .`。[wheel 发布记录](https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/tag/v0.9.25)
+
+安装成功后会记住可选的 `-ModelPath`。启动时可通过 `-ModelPath` 或 `MODEL_PATH` 覆盖它。Windows 配置和默认缓存位于 `.install-cache/windows/`。示例仅监听本机，可信局域网部署可使用默认的 `0.0.0.0:8000`，此 API 无身份验证。监听地址和端口可用 `-ServerHost`、`-Port` 或环境变量 `SERVER_HOST`、`PORT` 设置。
 
 等待模型预热完成，在另一个 PowerShell 窗口检查服务。
 

@@ -20,11 +20,17 @@
 On Windows x64, install an NVIDIA driver that supports CUDA 13.0 and `uv` (`winget install --id astral-sh.uv -e`). Download the complete checkpoint. In a new PowerShell window at the repository root, run the following commands with your checkpoint directory.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\server\install.ps1
-powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ModelPath .\models\Lumine2-EN
+powershell -ExecutionPolicy Bypass -File .\server\install.ps1 -ModelPath .\models\Lumine2-EN
+powershell -ExecutionPolicy Bypass -File .\server\start.ps1 -ServerHost 127.0.0.1
 ```
 
 The engine uses FP8 and requires an NVIDIA GPU with compute capability 8.9 or later. The installer sets up Python 3.13 x64, PyTorch, Triton and FlashAttention 2 for Windows and tests the kernels on your GPU. Allow at least 16 GB VRAM for the default context, plus headroom for a local game.
+
+On Windows SM89 and SM120, each attention layer converts the retained FP8 keys and values to BF16 for prefill. Longer histories increase turn latency and temporary memory use. Real-time performance at the full 128K capacity depends on hardware.
+
+The Windows FlashAttention 2 wheel is a third-party binary built by `mjun0812`. Installing it requires trusting that publisher. Both pip and uv use the release URL and SHA-256 pinned in the package metadata. For a manual editable install, install `torch==2.12.0+cu130` and `torchvision==0.27.0+cu130` from the PyTorch cu130 index first, then run `python -m pip install -e .` in `server/`. [Wheel release](https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/tag/v0.9.25)
+
+A successful install remembers an optional `-ModelPath`. Override it at startup with `-ModelPath` or `MODEL_PATH`. Windows settings and default caches live under `.install-cache/windows/`. The example binds to loopback. On a trusted LAN, use the default `0.0.0.0:8000`; the API has no authentication. Set the address and port with `-ServerHost` and `-Port`, or `SERVER_HOST` and `PORT`.
 
 After model warmup, check the service from a second PowerShell window.
 

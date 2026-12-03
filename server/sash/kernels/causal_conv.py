@@ -2,20 +2,18 @@
 import sys
 
 if sys.platform == "win32":
-    import torch
+    from fla.modules.conv import causal_conv1d
     from torch.nn import functional as F
 
     def causal_conv1d_fn(x, weight, bias=None, *, activation=None, initial_states=None):
         """Prefix history uses the previous width-1 samples, oldest first."""
         if activation not in (None, "silu"):
             raise ValueError(f"Unsupported activation: {activation}")
-        channels, width = weight.shape
-        inputs = (F.pad(x, (width - 1, 0)) if initial_states is None
-                  else torch.cat((initial_states, x), dim=-1))
-        out = F.conv1d(inputs.float(), weight.float().unsqueeze(1),
-                       bias.float() if bias is not None else None, groups=channels)
-        if activation == "silu":
-            out = F.silu(out)
-        return out.to(x.dtype)
+        # FLA expects [B,T,C] inputs and a [B,C,W] state. Its oldest
+        # state slot is unused; SASH stores only the W-1 contributing taps.
+        state = None if initial_states is None else F.pad(initial_states, (1, 0))
+        out, _ = causal_conv1d(x.transpose(1, 2), weight=weight, bias=bias,
+                               initial_state=state, activation=activation, backend="triton")
+        return out.transpose(1, 2)
 else:
     from causal_conv1d import causal_conv1d_fn

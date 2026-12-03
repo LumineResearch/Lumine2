@@ -38,6 +38,31 @@ if triton is not None and torch.cuda.is_available():
 
 @unittest.skipUnless(triton is not None and torch.cuda.is_available(), "CUDA and Triton required")
 class KernelSelfTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows FLA convolution adapter")
+    @torch.inference_mode()
+    def test_windows_causal_conv(self):
+        from sash.kernels.causal_conv import causal_conv1d_fn
+        from torch.nn import functional as F
+
+        torch.manual_seed(3)
+        channels, width = 35, 4
+        weight = torch.randn(channels, width, device=_DEVICE, dtype=torch.bfloat16)
+        bias = torch.randn(channels, device=_DEVICE, dtype=torch.bfloat16)
+        for length in (1, 2, 65):
+            # The engine takes a non-contiguous slice of a larger QKV projection.
+            packed = torch.randn(2, length, channels + 7, device=_DEVICE, dtype=torch.bfloat16)
+            x = packed[:, :, :channels].transpose(1, 2)
+            state = torch.randn(2, width-1, channels, device=_DEVICE, dtype=x.dtype).transpose(1, 2)
+            for history in (None, state):
+                prefix = F.pad(x, (width-1, 0)) if history is None else torch.cat((history, x), -1)
+                ref = (prefix.float().unfold(-1, width, 1) * weight.float()[None, :, None, :]).sum(-1)
+                for activation, offset in ((None, None), ("silu", bias)):
+                    with self.subTest(length=length, history=history is not None, activation=activation):
+                        actual = causal_conv1d_fn(x, weight, bias=offset, initial_states=history,
+                                                  activation=activation)
+                        expected = ref if offset is None else F.silu(ref + offset.float()[None, :, None])
+                        torch.testing.assert_close(actual, expected.to(x.dtype), rtol=.008, atol=.001)
+
     @torch.inference_mode()
     def test_gemma_rms_norm(self):
         torch.manual_seed(42)
