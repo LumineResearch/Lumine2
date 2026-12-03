@@ -452,4 +452,7 @@ class GeneralGameEnv(gym.Env):
                     self.capture_control.stop()
                     self.capture_control = None
             finally:
-                desktop.close_input()
+                try:
+                    desktop.close_input()
+                finally:
+                    desktop.close_display()

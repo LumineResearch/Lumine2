@@ -184,7 +184,9 @@ class _Device:
 
     def __init__(self):
         try:
-            self.fd = os.open(UINPUT_PATH, os.O_WRONLY | os.O_NONBLOCK)
+            # Blocking on purpose: a write then either takes every event or
+            # fails, instead of dropping a key release with EAGAIN.
+            self.fd = os.open(UINPUT_PATH, os.O_WRONLY)
         except FileNotFoundError as exc:
             raise RuntimeError(f"{UINPUT_PATH} does not exist; load the kernel module with "
                                "'sudo modprobe uinput'.") from exc
@@ -210,9 +212,16 @@ class _Device:
         delay = self.ready_at - time.monotonic()
         if delay > 0:
             time.sleep(delay)
-        payload = b"".join(_EVENT.pack(0, 0, *event)
-                           for event in (*events, (EV_SYN, SYN_REPORT, 0)))
-        return os.write(self.fd, payload) == len(payload)
+        payload = memoryview(b"".join(_EVENT.pack(0, 0, *event)
+                                      for event in (*events, (EV_SYN, SYN_REPORT, 0))))
+        # The kernel consumes whole events, so the rest of a short write starts
+        # at an event boundary and can be sent as it is.
+        while payload:
+            written = os.write(self.fd, payload)
+            if written <= 0:
+                return False
+            payload = payload[written:]
+        return True
 
     def close(self):
         try:
