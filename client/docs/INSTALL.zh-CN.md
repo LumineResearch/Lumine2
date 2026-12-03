@@ -254,7 +254,7 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 
 | 项目 | Linux 上的行为 |
 |---|---|
-| 画面捕获 | **Wayland：** 倒计时开始前，桌面会询问要共享哪块显示器，请选择显示游戏的那一块。该选择会记录在 `~/.local/state/lumine2-client/` 中，`--monitor-index` 不起作用。**X11：** 直接捕获 X 服务器的画面，`--monitor-index` 用于选择显示器，主显示器排在第一位。 |
+| 画面捕获 | **Wayland：** 倒计时开始前，桌面会询问要共享哪块显示器，请选择显示游戏的那一块。该选择会记录在 `~/.local/state/lumine2-client/` 中，`--monitor-index` 不起作用。之后要更换显示器，请先删除 `~/.local/state/lumine2-client/screencast-restore-token`。捕获会包含该显示器上的所有窗口，因此请把控制面板放在其他显示器上或将其最小化。**X11：** 直接捕获 X 服务器的画面，`--monitor-index` 用于选择显示器，主显示器排在第一位。 |
 | 窗口焦点 | 可以跟踪 X11 和 XWayland 窗口的焦点，Proton/Wine 游戏默认属于此类。原生 Wayland 窗口（包括嵌套的 gamescope）无法跟踪：此时客户端会拒绝启动，因为输入会持续发送给当前位于最前面的任意窗口。设置 `LUMINE_ALLOW_UNTRACKED_FOCUS=1` 可在有人值守的情况下继续运行。 |
 | 停止 | 在客户端终端按 **Ctrl+C** 始终有效。**Ctrl+F12** 在 X11/XWayland 窗口（例如游戏）拥有焦点时有效；如果你的用户有权读取键盘设备（`input` 用户组），它在所有窗口中都有效。启动时会打印当前属于哪种情况。 |
 | 推荐设置 | 与 Windows 相同，使用 1080p 和 100% 显示缩放。这里不是关闭“增强指针精度”，而是把指针加速配置设为**平坦（flat）**并保持默认速度。客户端运行期间，虚拟鼠标会以 `Lumine2 virtual input` 的名称出现在桌面的鼠标设置中。 |

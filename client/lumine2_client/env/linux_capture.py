@@ -331,6 +331,8 @@ def open_portal_stream(stop_event):
             token = _read_restore_token()
             if token:
                 options["restore_token"] = ("s", token)
+                print("Screen capture: using the saved monitor selection. To choose another "
+                      f"monitor, remove {_restore_token_path()} and start again.", flush=True)
         request("SelectSources", "oa{sv}", (session,), options)
         print("Screen capture: if a screen-sharing dialog appears, select the monitor that "
               "shows the game and confirm.", flush=True)
