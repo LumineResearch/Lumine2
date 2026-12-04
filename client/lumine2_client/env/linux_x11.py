@@ -313,6 +313,40 @@ class Display:
         return [(x, y, width, height)
                 for _, x, y, width, height in self.named_monitors()]
 
+    def pointer_position(self):
+        """Root-relative pointer position through XWayland."""
+        root_return, child = ctypes.c_ulong(), ctypes.c_ulong()
+        root_x, root_y = ctypes.c_int(), ctypes.c_int()
+        win_x, win_y, mask = ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()
+        with self._lock:
+            self._check()
+            self._lib.XQueryPointer.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint)]
+            self._lib.XQueryPointer.restype = ctypes.c_int
+            found = self._lib.XQueryPointer(
+                self._dpy, self.root, ctypes.byref(root_return), ctypes.byref(child),
+                ctypes.byref(root_x), ctypes.byref(root_y), ctypes.byref(win_x),
+                ctypes.byref(win_y), ctypes.byref(mask))
+            self._check()
+        if not found:
+            raise RuntimeError("Could not read the pointer position")
+        return root_x.value, root_y.value
+
+    def warp_pointer(self, x, y):
+        """Move the pointer on the XWayland root; KWin applies it."""
+        with self._lock:
+            self._check()
+            self._lib.XWarpPointer.argtypes = [
+                ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int,
+                ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+            self._lib.XWarpPointer.restype = ctypes.c_int
+            self._lib.XWarpPointer(self._dpy, 0, self.root, 0, 0, 0, 0, x, y)
+            self._lib.XFlush(self._dpy)
+            self._check()
+
     def window_geometry(self, window):
         """Root-relative (x, y, width, height) of a window."""
         root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()

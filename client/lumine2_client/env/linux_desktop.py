@@ -143,6 +143,43 @@ def activate_window(window):
     return None
 
 
+def confine_pointer(window, *, center=False):
+    """Keep the pointer inside the game window to avoid screen-edge corners.
+
+    Relative model movement can otherwise reach a KDE hot corner (the
+    workspace overview) or another monitor. Returns whether it moved the
+    pointer. Set POINTER_CONFINE=0 to disable.
+    """
+    if os.environ.get("POINTER_CONFINE") == "0":
+        return False
+    display = _x11()
+    if display is None or not window:
+        return False
+    try:
+        x, y, width, height = display.window_geometry(window)
+        pointer_x, pointer_y = display.pointer_position()
+    except RuntimeError:
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    margin = min(8, max(1, min(width, height) // 4))
+    left, right = x + margin, x + width - margin - 1
+    top, bottom = y + margin, y + height - margin - 1
+    if center:
+        display.warp_pointer((left + right) // 2, (top + bottom) // 2)
+        return True
+    if left <= pointer_x <= right and top <= pointer_y <= bottom:
+        return False
+    display.warp_pointer(min(max(pointer_x, left), right),
+                         min(max(pointer_y, top), bottom))
+    return True
+
+
+def center_pointer(window):
+    """Place the pointer in the game window before the first action."""
+    return confine_pointer(window, center=True)
+
+
 def find_game_windows(process_name):
     """Return (pid, window) for the X11 windows of processes with this name."""
     import psutil
