@@ -323,7 +323,10 @@ def open_portal_stream(stop_event):
         session = session["session_handle"][1]
         options = {"types": ("u", _SOURCE_MONITOR), "multiple": ("b", False)}
         if version >= 2:
-            modes = call(jeepney.Properties(portal).get("AvailableCursorModes"))[0][1]
+            try:
+                modes = call(jeepney.Properties(portal).get("AvailableCursorModes"))[0][1]
+            except DBusErrorResponse:
+                modes = 0
             if modes & _CURSOR_EMBEDDED:
                 options["cursor_mode"] = ("u", _CURSOR_EMBEDDED)
         if version >= 4:

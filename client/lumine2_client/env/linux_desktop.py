@@ -166,12 +166,31 @@ def confine_pointer(window, *, center=False):
     left, right = x + margin, x + width - margin - 1
     top, bottom = y + margin, y + height - margin - 1
     if center:
-        display.warp_pointer((left + right) // 2, (top + bottom) // 2)
-        return True
+        return _warp_checked(display, (left + right) // 2, (top + bottom) // 2)
     if left <= pointer_x <= right and top <= pointer_y <= bottom:
         return False
-    display.warp_pointer(min(max(pointer_x, left), right),
+    return _warp_checked(display, min(max(pointer_x, left), right),
                          min(max(pointer_y, top), bottom))
+
+
+_warp_warning = False
+
+
+def _warp_checked(display, x, y):
+    """Warp and verify it; Mutter/wlroots may ignore XWarpPointer."""
+    global _warp_warning
+    display.warp_pointer(x, y)
+    try:
+        actual = display.pointer_position()
+    except RuntimeError:
+        return False
+    if (actual[0], actual[1]) != (x, y):
+        if not _warp_warning:
+            _warp_warning = True
+            print("Warning: the desktop ignored XWarpPointer; pointer confinement is "
+                  "unavailable. Set POINTER_CONFINE=0 to disable this check, or disable "
+                  "screen-edge hot corners.", flush=True)
+        return False
     return True
 
 

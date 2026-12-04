@@ -79,6 +79,12 @@ def _frame_from_reply(results, data):
     image_format = properties.get("format", (None, None))[1]
     if width <= 0 or height <= 0 or stride < width * 4:
         raise RuntimeError(f"KWin returned an invalid frame: {properties}")
+    # KWin returns 32-bit QImage formats on the tested Plasma versions.
+    # A 64-bit/HDR format would make the byte layout below wrong.
+    if image_format not in (4, 5, 6, 16) or stride % 4:
+        raise RuntimeError(
+            f"Unsupported KWin pixel format {image_format!r} (stride {stride}); "
+            "set CAPTURE_BACKEND=portal")
     if len(data) < stride * height:
         raise RuntimeError(f"KWin returned a short frame: {len(data)} < {stride * height}")
     pixels = np.frombuffer(data[:stride * height], dtype=np.uint8).reshape(

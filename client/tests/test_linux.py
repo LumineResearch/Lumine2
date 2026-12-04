@@ -1348,6 +1348,7 @@ class PointerConfineTests(unittest.TestCase):
 
         def warp_pointer(self, x, y):
             self.warps.append((x, y))
+            self.pointer = (x, y)
 
     def confine(self, pointer, env=None):
         display = self.Display(pointer)
@@ -1377,6 +1378,18 @@ class PointerConfineTests(unittest.TestCase):
         self.assertFalse(moved)
         self.assertEqual(warps, [])
 
+    def test_an_ignored_warp_is_not_reported_as_confined(self):
+        class IgnoringDisplay(self.Display):
+            def warp_pointer(self, x, y):
+                self.warps.append((x, y))
+
+        display = IgnoringDisplay((0, 500))
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.dict(os.environ, {"POINTER_CONFINE": ""}), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(linux_desktop.confine_pointer(11))
+        self.assertEqual(display.warps, [(108, 291)])
+
 
 @unittest.skipUnless(LINUX, "Linux backend")
 class KWinFrameTests(unittest.TestCase):
@@ -1390,8 +1403,15 @@ class KWinFrameTests(unittest.TestCase):
         self.assertEqual(frame[0, 0].tolist(), [30, 20, 10])
         self.assertEqual(frame[1, 1].tolist(), [120, 110, 100])
 
+    def test_an_unsupported_pixel_format_is_rejected(self):
+        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
+                    "format": ("u", 17)},)
+        with self.assertRaisesRegex(RuntimeError, "Unsupported KWin pixel format"):
+            kwin_capture._frame_from_reply(results, b"\0" * 64)
+
     def test_a_short_frame_is_rejected(self):
-        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8)},)
+        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
+                    "format": ("u", 16)},)
         with self.assertRaisesRegex(RuntimeError, "short frame"):
             kwin_capture._frame_from_reply(results, b"too short")
 
