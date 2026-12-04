@@ -1390,6 +1390,51 @@ class StopControllerTests(unittest.TestCase):
 
 
 @unittest.skipUnless(LINUX, "Linux backend")
+class PointerConfineTests(unittest.TestCase):
+    class Display:
+        def __init__(self, pointer):
+            self.pointer = pointer
+            self.warps = []
+
+        def window_geometry(self, window):
+            return 100, 100, 200, 200
+
+        def pointer_position(self):
+            return self.pointer
+
+        def warp_pointer(self, x, y):
+            self.warps.append((x, y))
+
+    def confine(self, pointer, env=None):
+        display = self.Display(pointer)
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.dict(os.environ, {"POINTER_CONFINE": "", **(env or {})}):
+            moved = linux_desktop.confine_pointer(11)
+        return moved, display.warps
+
+    def test_a_pointer_inside_the_window_is_left_alone(self):
+        moved, warps = self.confine((200, 200))
+        self.assertFalse(moved)
+        self.assertEqual(warps, [])
+
+    def test_an_outside_pointer_is_clamped_to_the_window(self):
+        moved, warps = self.confine((0, 500))
+        self.assertTrue(moved)
+        self.assertEqual(warps, [(108, 291)])
+
+    def test_center_moves_the_pointer_even_when_inside(self):
+        display = self.Display((200, 200))
+        with patch.object(linux_desktop, "_x11", return_value=display):
+            self.assertTrue(linux_desktop.center_pointer(11))
+        self.assertEqual(display.warps, [(199, 199)])
+
+    def test_the_opt_out_disables_confinement(self):
+        moved, warps = self.confine((0, 0), env={"POINTER_CONFINE": "0"})
+        self.assertFalse(moved)
+        self.assertEqual(warps, [])
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
 class KWinFrameTests(unittest.TestCase):
     def test_raw_bgra_reply_is_converted_to_bgr(self):
         pixels = bytes([30, 20, 10, 255, 60, 50, 40, 255,
