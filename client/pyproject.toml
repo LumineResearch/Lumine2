@@ -34,11 +34,14 @@ lumine2-client-gui = "lumine2_client.webui:main"
 lumine2-client-gpu = "lumine2_client.gpu:main"
 
 [tool.setuptools]
-packages = ["lumine2_client", "lumine2_client.model", "lumine2_client.env", "lumine2_client.prompts"]
+packages = ["lumine2_client", "lumine2_client.model", "lumine2_client.env",
+            "lumine2_client.prompts", "lumine2_client.prompts.games",
+            "lumine2_client.prompts.modes"]
 
 [tool.setuptools.package-dir]
 "lumine2_client.prompts" = "prompts"
 
 [tool.setuptools.package-data]
 "lumine2_client" = ["webui.html", "webui_strings.json"]
-"lumine2_client.prompts" = ["games/*.txt", "modes/*.txt"]
+"lumine2_client.prompts.games" = ["*.txt"]
+"lumine2_client.prompts.modes" = ["*.txt"]

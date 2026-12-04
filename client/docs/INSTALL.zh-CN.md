@@ -241,6 +241,16 @@ sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trig
 
 它会列出本地 GPU，标记服务器支持的 RTX 5090 / H100，并输出推荐显卡的 `CUDA_VISIBLE_DEVICES`。`--check-server` 用于比较正在运行的服务器 GPU，`--json` 用于脚本。RTX 3080（SM86，10 GB）不受服务器支持。
 
+### 兼容性说明
+
+- **KDE Plasma：** 直接使用 KWin 捕获，不弹出 portal 对话框；已在 Plasma 6 上测试。若 KWin 不可用或不兼容，请设置 `CAPTURE_BACKEND=portal`。该接口不会请求确认，请仅在可信桌面上使用。
+- **GNOME（Ubuntu 22.04/24.04）：** 使用 portal；需要 `gstreamer1.0-pipewire` 和 `xdg-desktop-portal-gnome`。焦点只能通过 XWayland 跟踪，原生 Wayland 游戏无法跟踪。Mutter 可能忽略 `XWarpPointer`；若出现指针限制警告，请设置 `POINTER_CONFINE=0` 或关闭屏幕边缘热角。
+- **Fedora / Bazzite：** 安装 `pipewire-gstreamer`（不可变系统使用 `rpm-ostree`）。Flatpak Steam 的游戏在独立进程命名空间中，请使用手动焦点而不是 `process_name`。
+- **X11：** 使用 `ximagesrc` 捕获；`--monitor-index` 选择显示器。
+- **NixOS：** 默认不支持；`ctypes` 需要 X11/GStreamer 库在加载器路径中，请自行使用 wrapper。
+- **Steam Gaming Mode / gamescope：** 不支持；请使用桌面模式和 X11/XWayland 游戏窗口。
+- **FPS / 指针锁定：** 如果游戏需要指针离开所选窗口，请设置 `POINTER_CONFINE=0`。
+
 ### 运行
 
 打开游戏并进入可操作的场景，然后在 `client/` 目录执行：

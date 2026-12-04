@@ -241,6 +241,16 @@ The client does not use CUDA, but the server does. On a machine with more than o
 
 It lists the local GPUs, marks the RTX 5090 / H100 that the server supports, and prints the `CUDA_VISIBLE_DEVICES` export for the recommended card. Use `--check-server` to compare the running server's GPU, and `--json` for scripts. An RTX 3080 (SM86, 10 GB) is not supported by the server.
 
+### Compatibility notes
+
+- **KDE Plasma:** KWin capture is used directly; it does not show the portal dialog. Tested on Plasma 6. If KWin is unavailable or incompatible, set `CAPTURE_BACKEND=portal`. This API does not ask for consent; use it only on a trusted desktop.
+- **GNOME (Ubuntu 22.04/24.04):** uses the portal; install `gstreamer1.0-pipewire` and `xdg-desktop-portal-gnome`. Focus is tracked through XWayland; native Wayland games cannot be tracked. Mutter may ignore `XWarpPointer`; if the pointer confinement warning appears, set `POINTER_CONFINE=0` or disable the screen-edge hot corner.
+- **Fedora / Bazzite:** install `pipewire-gstreamer` (or the `rpm-ostree` equivalent). Flatpak Steam runs games in its own process namespace, so use manual focus instead of `process_name`.
+- **X11:** captures through `ximagesrc`; `--monitor-index` selects the monitor.
+- **NixOS:** not supported out of the box; `ctypes` needs the X11/GStreamer libraries on the loader path, so use a wrapper at your own risk.
+- **Steam Gaming Mode / gamescope:** not supported; use Desktop Mode and an X11/XWayland game window.
+- **FPS / pointer lock:** set `POINTER_CONFINE=0` if the game needs the pointer outside the selected window.
+
 ### Run
 
 Open the game, enter a playable scene, then run from `client/`:

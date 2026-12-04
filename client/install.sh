@@ -65,38 +65,48 @@ printf '[4/4] Checking screen capture and input access\n'
 WARNINGS=0
 warn() { printf 'WARNING: %s\n' "$*"; WARNINGS=$((WARNINGS + 1)); }
 os_field() { sed -n "s/^$1=//p" /etc/os-release 2>/dev/null | head -n 1 | tr -d '"'; }
-if [[ -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == wayland ]]; then
-    SOURCE_ELEMENT=pipewiresrc
-else
-    SOURCE_ELEMENT=ximagesrc
+KWIN_CAPTURE=0
+if [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && command -v busctl >/dev/null 2>&1 && \
+        busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>/dev/null \
+        | grep -q 'CaptureScreen'; then
+    KWIN_CAPTURE=1
 fi
-MISSING_GSTREAMER=0
-if command -v gst-launch-1.0 >/dev/null && command -v gst-inspect-1.0 >/dev/null; then
-    for element in "$SOURCE_ELEMENT" queue videoscale videoconvert fdsink; do
-        if ! gst-inspect-1.0 --exists "$element" >/dev/null 2>&1; then
-            warn "GStreamer element '$element' is missing."
-            MISSING_GSTREAMER=1
-        fi
-    done
+if ((KWIN_CAPTURE)); then
+    printf 'KDE Plasma KWin capture is available; GStreamer is not required.\n'
 else
-    warn 'gst-launch-1.0 / gst-inspect-1.0 not found; screen capture needs GStreamer.'
-    MISSING_GSTREAMER=1
-fi
-if ((MISSING_GSTREAMER)); then
-    case " $(os_field ID) $(os_field ID_LIKE) " in
-        *' arch '*)
-            printf '  sudo pacman -S --needed gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire\n' ;;
-        *' fedora '*)
-            if command -v rpm-ostree >/dev/null; then
-                printf '  rpm-ostree install gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer   # then reboot\n'
-            else
-                printf '  sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer\n'
-            fi ;;
-        *' debian '*|*' ubuntu '*)
-            printf '  sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire\n' ;;
-        *)
-            printf '  Install GStreamer with its base, good and PipeWire plugins using your package manager.\n' ;;
-    esac
+    if [[ -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == wayland ]]; then
+        SOURCE_ELEMENT=pipewiresrc
+    else
+        SOURCE_ELEMENT=ximagesrc
+    fi
+    MISSING_GSTREAMER=0
+    if command -v gst-launch-1.0 >/dev/null && command -v gst-inspect-1.0 >/dev/null; then
+        for element in "$SOURCE_ELEMENT" queue videoscale videoconvert fdsink; do
+            if ! gst-inspect-1.0 --exists "$element" >/dev/null 2>&1; then
+                warn "GStreamer element '$element' is missing."
+                MISSING_GSTREAMER=1
+            fi
+        done
+    else
+        warn 'gst-launch-1.0 / gst-inspect-1.0 not found; screen capture needs GStreamer.'
+        MISSING_GSTREAMER=1
+    fi
+    if ((MISSING_GSTREAMER)); then
+        case " $(os_field ID) $(os_field ID_LIKE) " in
+            *' arch '*)
+                printf '  sudo pacman -S --needed gstreamer gst-plugins-base gst-plugins-good gst-plugin-pipewire\n' ;;
+            *' fedora '*)
+                if command -v rpm-ostree >/dev/null; then
+                    printf '  rpm-ostree install gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer   # then reboot\n'
+                else
+                    printf '  sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer\n'
+                fi ;;
+            *' debian '*|*' ubuntu '*)
+                printf '  sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire\n' ;;
+            *)
+                printf '  Install GStreamer with its base, good and PipeWire plugins using your package manager.\n' ;;
+        esac
+    fi
 fi
 if [[ ! -e /dev/uinput ]]; then
     warn '/dev/uinput does not exist; load it with: sudo modprobe uinput'
