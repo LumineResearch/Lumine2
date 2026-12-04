@@ -153,8 +153,20 @@ class GeneralGameEnv(gym.Env):
             raise KeyboardInterrupt
 
     def _init_capture(self):
+        # KDE's direct backend captures the monitor of this window. Resolve it
+        # now when the caller already knows it; reset() sets it after a manual
+        # foreground-window attach.
+        window = getattr(self, "window_id", None)
+        find_game_windows = getattr(desktop, "find_game_windows", None)
+        if not window and self.process_name and find_game_windows is not None:
+            try:
+                found = find_game_windows(self.process_name)
+                if found:
+                    window = found[0][1]
+            except RuntimeError:
+                window = None
         self.capture_control = desktop.start_capture(
-            self.monitor_index, store_frame=self._store_frame,
+            self.monitor_index, window=window, store_frame=self._store_frame,
             capture_failed=self._capture_failed, capture_closed=self.capture_closed.set,
             stop_event=self.stop_event)
 
@@ -245,6 +257,9 @@ class GeneralGameEnv(gym.Env):
             self.refocus_game_window()
         else:
             self.game_hwnd, self.game_pid = desktop.foreground_game_window()
+        set_capture_window = getattr(desktop, "set_capture_window", None)
+        if set_capture_window is not None:
+            set_capture_window(self.game_hwnd)
         if desktop.capslock_on():
             self.active_keys.add("capslock")
             try:

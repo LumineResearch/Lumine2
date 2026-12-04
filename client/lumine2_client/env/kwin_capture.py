@@ -1,0 +1,201 @@
+"""KDE Plasma capture through org.kde.KWin.ScreenShot2.
+
+Unlike the xdg-desktop-portal path, KWin's screenshot interface does not show
+a screen-sharing dialog. The client captures the monitor that contains the
+selected game window, so starting a run needs no manual monitor selection.
+This backend is KDE-only; other desktops keep the portal or X11 path.
+"""
+
+import os
+import threading
+import time
+
+import numpy as np
+from jeepney import DBusAddress, Properties, new_method_call
+from jeepney.io.blocking import open_dbus_connection
+from jeepney.wrappers import unwrap_msg
+
+from lumine2_client.env import linux_x11
+
+ADDRESS = DBusAddress(
+    "/org/kde/KWin/ScreenShot2",
+    bus_name="org.kde.KWin",
+    interface="org.kde.KWin.ScreenShot2",
+)
+FIRST_FRAME_SECONDS = 10
+DEFAULT_FPS = 8
+_MAX_FPS = 15
+
+
+def available():
+    """Whether this session offers the KWin screenshot interface."""
+    cached = getattr(available, "_cached", None)
+    if cached is not None:
+        return cached
+    result = False
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").upper()
+    if "KDE" in desktop:
+        try:
+            connection = open_dbus_connection(bus="SESSION", enable_fds=True)
+            try:
+                unwrap_msg(connection.send_and_get_reply(Properties(ADDRESS).get("Version")))
+                result = True
+            finally:
+                connection.close()
+        except Exception:
+            result = False
+    available._cached = result
+    return result
+
+
+def screen_for_window(window):
+    """Name of the monitor whose area contains the window center."""
+    display = linux_x11.open_display()
+    if display is None:
+        raise RuntimeError("The game window is not reachable through X11/XWayland")
+    try:
+        x, y, width, height = display.window_geometry(window)
+        monitors = display.named_monitors()
+    finally:
+        display.close()
+    center_x, center_y = x + width // 2, y + height // 2
+    for name, monitor_x, monitor_y, monitor_width, monitor_height in monitors:
+        if (name and monitor_x <= center_x < monitor_x + monitor_width
+                and monitor_y <= center_y < monitor_y + monitor_height):
+            return name
+    candidates = ", ".join(f"{name or '<unnamed>'} ({mx},{my} {mw}x{mh})"
+                           for name, mx, my, mw, mh in monitors)
+    raise RuntimeError(
+        f"No named KWin monitor contains the game window at ({center_x}, {center_y}); "
+        f"reported monitors: {candidates}")
+
+
+def _frame_from_reply(results, data):
+    """Decode a KWin ScreenShot2 raw reply into a BGR frame."""
+    properties = results[0] if isinstance(results, tuple) else results
+    width = int(properties.get("width", (None, 0))[1])
+    height = int(properties.get("height", (None, 0))[1])
+    stride = int(properties.get("stride", (None, width * 4))[1])
+    image_format = properties.get("format", (None, None))[1]
+    if width <= 0 or height <= 0 or stride < width * 4:
+        raise RuntimeError(f"KWin returned an invalid frame: {properties}")
+    if len(data) < stride * height:
+        raise RuntimeError(f"KWin returned a short frame: {len(data)} < {stride * height}")
+    pixels = np.frombuffer(data[:stride * height], dtype=np.uint8).reshape(
+        (height, stride // 4, 4))[:, :width, :3]
+    return pixels.copy()
+
+
+def _capture_screen(connection, screen):
+    """Capture one screen through KWin's pipe protocol."""
+    read_fd, write_fd = os.pipe()
+    chunks, read_error = [], []
+    finished = threading.Event()
+
+    def reader():
+        try:
+            with os.fdopen(read_fd, "rb", buffering=0) as stream:
+                while True:
+                    chunk = stream.read(1 << 20)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+        except Exception as exc:  # pragma: no cover - defensive
+            read_error.append(exc)
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=reader, name="kwin-capture-reader", daemon=True)
+    thread.start()
+    try:
+        message = new_method_call(ADDRESS, "CaptureScreen", "sa{sv}h", (screen, {}, write_fd))
+        results = unwrap_msg(connection.send_and_get_reply(message, timeout=5))
+    finally:
+        os.close(write_fd)
+    if not finished.wait(5):
+        raise RuntimeError("KWin did not close the screenshot pipe")
+    thread.join(2)
+    if read_error:
+        raise read_error[0]
+    return _frame_from_reply(results, b"".join(chunks))
+
+
+class KWinCapture:
+    """Frame source with the same control surface as linux_capture.Capture."""
+
+    def __init__(self, window=None, *, store_frame, capture_failed, capture_closed,
+                 stop_event):
+        self._window = window
+        self._store_frame = store_frame
+        self._capture_failed = capture_failed
+        self._capture_closed = capture_closed
+        self._stop_event = stop_event
+        self._stop = threading.Event()
+        self._first_frame = threading.Event()
+        self._thread = None
+        self._screen = None
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, name="kwin-capture", daemon=True)
+        self._thread.start()
+
+    def set_window(self, window):
+        """Set or replace the game window; the capture follows its monitor."""
+        with self._lock:
+            self._window = window
+            self._screen = None
+
+    def wait_for_first_frame(self, timeout=FIRST_FRAME_SECONDS):
+        if not self._first_frame.wait(timeout):
+            print("KWin capture has not delivered a frame yet; still waiting.", flush=True)
+
+    def _run(self):
+        connection = None
+        try:
+            connection = open_dbus_connection(bus="SESSION", enable_fds=True)
+            fps = DEFAULT_FPS
+            try:
+                fps = max(1, min(_MAX_FPS, int(os.environ.get("KDE_CAPTURE_FPS", DEFAULT_FPS))))
+            except ValueError:
+                pass
+            period = 1 / fps
+            while not self._stop.is_set() and not self._stop_event.is_set():
+                with self._lock:
+                    window = self._window
+                    screen = self._screen
+                if window is None:
+                    self._stop.wait(0.2)
+                    continue
+                try:
+                    if screen is None:
+                        screen = screen_for_window(window)
+                        with self._lock:
+                            self._screen = screen
+                    started = time.monotonic()
+                    frame = _capture_screen(connection, screen)
+                except Exception as exc:
+                    if self._stop.is_set() or self._stop_event.is_set():
+                        break
+                    self._capture_failed(exc)
+                    return
+                self._store_frame(frame)
+                self._first_frame.set()
+                delay = started + period - time.monotonic()
+                if delay > 0:
+                    self._stop.wait(delay)
+        except Exception as exc:
+            if not self._stop.is_set() and not self._stop_event.is_set():
+                self._capture_failed(exc)
+        finally:
+            if connection is not None:
+                connection.close()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(3)
+        if not self._closed:
+            self._closed = True
+            self._capture_closed()

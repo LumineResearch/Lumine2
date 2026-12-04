@@ -32,7 +32,8 @@ LINUX = sys.platform.startswith("linux")
 if LINUX:
     import numpy as np
 
-    from lumine2_client.env import linux_capture, linux_desktop, linux_input, linux_x11, stop_hotkey
+    from lumine2_client.env import (kwin_capture, linux_capture, linux_desktop, linux_input,
+                                    linux_x11, stop_hotkey)
     from lumine2_client.model.action_protocol import FORMAT_MAPPING
     try:
         from lumine2_client.env import game_env
@@ -1096,10 +1097,14 @@ class FakeDesktop:
     def close_display(self):
         self.displays_closed += 1
 
-    def start_capture(self, monitor_index, *, store_frame, capture_failed, capture_closed,
-                      stop_event):
+    def start_capture(self, monitor_index, *, window=None, store_frame, capture_failed,
+                      capture_closed, stop_event):
         self.store_frame = store_frame
+        self.captured_window = window
         return self
+
+    def set_capture_window(self, window):
+        self.captured_window = window
 
     def stop(self):
         self.captures_stopped += 1
@@ -1326,6 +1331,82 @@ class StopControllerTests(unittest.TestCase):
                 controller.__enter__()
         self.assertEqual(closed, [True])
         controller.__exit__(None, None, None)  # nothing left to wait for
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinFrameTests(unittest.TestCase):
+    def test_raw_bgra_reply_is_converted_to_bgr(self):
+        pixels = bytes([30, 20, 10, 255, 60, 50, 40, 255,
+                        90, 80, 70, 255, 120, 110, 100, 255])
+        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
+                    "format": ("u", 16)},)
+        frame = kwin_capture._frame_from_reply(results, pixels)
+        self.assertEqual(frame.shape, (2, 2, 3))
+        self.assertEqual(frame[0, 0].tolist(), [30, 20, 10])
+        self.assertEqual(frame[1, 1].tolist(), [120, 110, 100])
+
+    def test_a_short_frame_is_rejected(self):
+        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8)},)
+        with self.assertRaisesRegex(RuntimeError, "short frame"):
+            kwin_capture._frame_from_reply(results, b"too short")
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinScreenTests(unittest.TestCase):
+    class Display:
+        def __init__(self, geometry, monitors):
+            self.geometry, self.monitors = geometry, monitors
+
+        def window_geometry(self, window):
+            return self.geometry
+
+        def named_monitors(self):
+            return self.monitors
+
+        def close(self):
+            pass
+
+    def test_the_monitor_containing_the_window_center_is_selected(self):
+        display = self.Display((100, 100, 200, 200), [
+            ("DP-3", 0, 0, 100, 100),
+            ("DP-4", 100, 0, 300, 300),
+        ])
+        with patch.object(linux_x11, "open_display", return_value=display):
+            self.assertEqual(kwin_capture.screen_for_window(11), "DP-4")
+
+    def test_an_unmapped_window_is_reported(self):
+        display = self.Display((0, 0, 10, 10), [("", 100, 100, 50, 50)])
+        with patch.object(linux_x11, "open_display", return_value=display):
+            with self.assertRaisesRegex(RuntimeError, "No named KWin monitor"):
+                kwin_capture.screen_for_window(11)
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinCaptureTests(unittest.TestCase):
+    class Connection:
+        def close(self):
+            pass
+
+    def test_frames_are_stored_and_stop_closes_the_control(self):
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+        frames, failed, closed = [], [], []
+        stop = threading.Event()
+        control = kwin_capture.KWinCapture(
+            11, store_frame=frames.append, capture_failed=failed.append,
+            capture_closed=lambda: closed.append(True), stop_event=stop)
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", return_value="DP-4"), \
+                patch.object(kwin_capture, "_capture_screen", return_value=frame), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}):
+            control.start()
+            deadline = time.monotonic() + 5
+            while not frames and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        self.assertTrue(frames)
+        self.assertEqual(failed, [])
+        self.assertEqual(closed, [True])
 
 
 if __name__ == "__main__":
