@@ -24,7 +24,7 @@
 - **Zero-Shot Cross-Game Generalization:** Finishes the main storyline of the *Cyberpunk 2077: Phantom Liberty* expansion without having seen it during training. Across **35 evaluated games** (including **14 unseen titles** such as *Honkai: Star Rail* and *Phantom Blade Zero*), Lumine 2 sustains hours of progression.
 - **Runs on a Single Consumer GPU:** Runs stably in real time (5 Hz observation, 30 Hz actions within a 200 ms budget) on a **single RTX 5090 D v2 (24 GB)** shared with the game itself, peaking at **14.1 GB VRAM** and averaging **136 ms** per action turn while co-running *Genshin Impact*.
 - **Two-Timescale Memory & Dual Modes:** [SASH](server/docs/ARCHITECTURE.md) maintains up to **24 s of recent frames** and **15 reasoning episodes** spanning minutes within a 128K context window. Supports both **Adaptive Thinking** (thinks when needed before acting) and **Instant** (action-only) modes.
-- **Fully Open Foundation:** Releases the inference engine (`server/`), Windows real-time evaluation client (`client/`), **8,788 hours** of [gameplay data](https://huggingface.co/datasets/LumineResearch/Lumine2-data) across **134 games**, and two sets of model weights, [Lumine2](https://huggingface.co/LumineResearch/Lumine2) and [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN).
+- **Fully Open Foundation:** Releases the inference engine (`server/`), real-time evaluation client for Windows and, experimentally, Linux (`client/`), **8,788 hours** of [gameplay data](https://huggingface.co/datasets/LumineResearch/Lumine2-data) across **134 games**, and two sets of model weights, [Lumine2](https://huggingface.co/LumineResearch/Lumine2) and [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN).
 
 ## Components & System Requirements
 
@@ -37,7 +37,7 @@
     </td>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Client</h3>
-      <p align="center">Screen capture &amp; OS-level input<br>Editable game prompts<br><sub>Windows · Python 3.10+</sub></p>
+      <p align="center">Screen capture &amp; OS-level input<br>Editable game prompts<br><sub>Windows · Linux (experimental) · Python 3.10+</sub></p>
       <p align="center"><a href="client/README.md">Overview</a> · <a href="client/docs/INSTALL.md">Installation</a> · <a href="client/docs/CONFIGURATION.md">Configuration</a></p>
     </td>
   </tr>
@@ -46,7 +46,7 @@
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
 | **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
-| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
+| **Client** (`client/`) | Windows 10 / 11; Linux desktop ([experimental](client/docs/INSTALL.md#linux)) | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
 
@@ -187,6 +187,26 @@ Replace `192.168.1.10:8000` with your server’s reachable address and port. See
 
 </details>
 
+<details>
+<summary>Optional: Linux client (experimental)</summary>
+
+Client also runs on Linux desktops such as CachyOS and Bazzite, for games started through Proton/Wine or natively. In a terminal of your desktop session, install it and start it with the same arguments:
+
+```bash
+cd client
+bash install.sh
+export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
+./.venv/bin/python run.py \
+  --process-name "Cyberpunk2077.exe" \
+  --game "cyberpunk_2077_en" \
+  --instruction "Progress through the main storyline" \
+  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+```
+
+On Wayland the desktop asks which monitor to share before the countdown. Requirements, permissions, focus tracking and the stop hotkey differ from Windows in a few points; see the [Linux guide](client/docs/INSTALL.md#linux).
+
+</details>
+
 <a id="output-format"></a>
 
 ## Special Tokens & Output Format
@@ -228,7 +248,7 @@ Each reasoning step is stored as an episode in episodic memory (up to 15 by defa
 
 ## Action Space & Controls
 
-Each action covers the next 200 ms: `dx dy wheel` is the relative mouse movement and scroll over the step, followed by six key chunks of 33 ms each, giving 30 Hz keyboard control. Each chunk lists the keys held, starting with a space; an empty chunk means no key is held. A key in consecutive chunks stays pressed, and a key not listed is released. Client executes the action as OS-level input on Windows.
+Each action covers the next 200 ms: `dx dy wheel` is the relative mouse movement and scroll over the step, followed by six key chunks of 33 ms each, giving 30 Hz keyboard control. Each chunk lists the keys held, starting with a space; an empty chunk means no key is held. A key in consecutive chunks stays pressed, and a key not listed is released. Client executes the action as OS-level input.
 
 The vocabulary has 85 keys:
 
@@ -274,13 +294,14 @@ Lumine2/
 │   ├── install.sh
 │   ├── start.sh
 │   └── LICENSE                   Apache 2.0
-└── client/                       Windows game client
+└── client/                       Windows and Linux game client
     ├── docs/                     Installation · Configuration
     ├── lumine2_client/           Capture, focus, input and evaluation loop
     ├── prompts/                  Game prompts (games/) & mode templates (modes/)
     ├── tests/                    Package and installer tests
     ├── config.json               Task and game settings
     ├── install.ps1
+    ├── install.sh
     └── run.py                    Python command-line entry
 ```
 
@@ -317,3 +338,5 @@ First, make sure your runtime settings are correct:
 
 > [!IMPORTANT]
 > **The last step is especially easy to overlook—make sure this setting is Off!** Restoring the default mouse sensitivity in Windows and the game does not replace disabling this option separately. It adjusts pointer displacement based on mouse movement speed, which can cause the model to overshoot GUI targets and struggle to click buttons accurately.
+
+On Linux, the equivalent is a **flat** pointer acceleration profile for the client's virtual mouse; see the [Linux guide](client/docs/INSTALL.md#linux).

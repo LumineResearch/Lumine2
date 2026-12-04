@@ -1,7 +1,8 @@
-"""Gymnasium environment for controlling an already-running Windows game.
+"""Gymnasium environment for controlling an already-running game.
 
 The operator opens the game. Attach by process name for automatic focus, or
-use the foreground window.
+use the foreground window. Capture, window focus and input come from the
+Windows or Linux backend modules.
 """
 
 import ctypes
@@ -17,7 +18,10 @@ import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
 
-from lumine2_client.env import windows_input as inputs
+from lumine2_client.env import platform_modules
+
+desktop, inputs = platform_modules()
+CAPTURE_BEFORE_COUNTDOWN = desktop.CAPTURE_BEFORE_COUNTDOWN
 
 
 MOUSE_BUTTON_MAPPING = {"LMB": "left", "MMB": "middle", "RMB": "right"}
@@ -126,6 +130,7 @@ class GeneralGameEnv(gym.Env):
         self.game_pid = None
         self.process_name = process_name
         try:
+            desktop.open_input()
             self._init_capture()
         except BaseException:
             self.close()
@@ -148,21 +153,22 @@ class GeneralGameEnv(gym.Env):
             raise KeyboardInterrupt
 
     def _init_capture(self):
-        from windows_capture import WindowsCapture, Frame, InternalCaptureControl
-        capture = WindowsCapture(cursor_capture=True, monitor_index=self.monitor_index)
-
-        @capture.event
-        def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
+        # KDE's direct backend captures the monitor of this window. Resolve it
+        # now when the caller already knows it; reset() sets it after a manual
+        # foreground-window attach.
+        window = getattr(self, "window_id", None)
+        find_game_windows = getattr(desktop, "find_game_windows", None)
+        if not window and self.process_name and find_game_windows is not None:
             try:
-                self._store_frame(frame.convert_to_bgr().frame_buffer)
-            except Exception as exc:
-                self._capture_failed(exc)
-
-        @capture.event
-        def on_closed():
-            self.capture_closed.set()
-
-        self.capture_control = capture.start_free_threaded()
+                found = find_game_windows(self.process_name)
+                if found:
+                    window = found[0][1]
+            except RuntimeError:
+                window = None
+        self.capture_control = desktop.start_capture(
+            self.monitor_index, window=window, store_frame=self._store_frame,
+            capture_failed=self._capture_failed, capture_closed=self.capture_closed.set,
+            stop_event=self.stop_event)
 
     def _store_frame(self, frame):
         captured_monotonic, captured_at_unix = time.monotonic(), time.time()
@@ -249,12 +255,15 @@ class GeneralGameEnv(gym.Env):
         if self.process_name:
             self._attach_game()
             self.refocus_game_window()
-        import win32gui
-        import win32process
-        if not self.process_name:
-            self.game_hwnd = win32gui.GetForegroundWindow()
-            _, self.game_pid = win32process.GetWindowThreadProcessId(self.game_hwnd)
-        if ctypes.windll.user32.GetKeyState(0x14) & 1:
+        else:
+            self.game_hwnd, self.game_pid = desktop.foreground_game_window()
+        set_capture_window = getattr(desktop, "set_capture_window", None)
+        if set_capture_window is not None:
+            set_capture_window(self.game_hwnd)
+        center_pointer = getattr(desktop, "center_pointer", None)
+        if center_pointer is not None:
+            center_pointer(self.game_hwnd)
+        if desktop.capslock_on():
             self.active_keys.add("capslock")
             try:
                 self._set_key("capslock", True)
@@ -270,51 +279,26 @@ class GeneralGameEnv(gym.Env):
 
 
     def _attach_game(self):
-        import psutil
-        import win32gui
-        import win32process
-
-        processes = {}
-        for process in psutil.process_iter(['name']):
-            try:
-                if (process.info['name'] or '').casefold() == self.process_name.casefold():
-                    processes[process.pid] = process
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-        windows = []
-
-        def collect(hwnd, _):
-            if win32gui.IsWindowVisible(hwnd):
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                if pid in processes:
-                    windows.append((pid, hwnd))
-            return True
-
-        win32gui.EnumWindows(collect, None)
+        windows = desktop.find_game_windows(self.process_name)
         if not windows:
             raise RuntimeError(f"No visible window for running game process {self.process_name!r}")
-        if len({pid for pid, _ in windows}) > 1:
+        if len({pid for pid, _ in windows if pid is not None}) > 1:
             raise RuntimeError(f"Multiple games match {self.process_name!r}; keep only one instance open")
         self.game_pid, self.game_hwnd = windows[0]
-        print(f"Attached to {self.process_name} (PID {self.game_pid})", flush=True)
+        if self.game_pid is None:
+            print(f"Attached to {self.process_name} (window {self.game_hwnd:#x}, matched by "
+                  "class/title; no _NET_WM_PID)", flush=True)
+        else:
+            print(f"Attached to {self.process_name} (PID {self.game_pid})", flush=True)
 
     def refocus_game_window(self):
         self._check_stop()
         if self.game_hwnd:
-            import pywintypes
-            import win32gui
-            if not win32gui.IsWindow(self.game_hwnd):
+            if not desktop.window_exists(self.game_hwnd):
                 raise RuntimeError("The selected game window has closed")
-            if win32gui.GetForegroundWindow() != self.game_hwnd:
-                if win32gui.IsIconic(self.game_hwnd):
-                    import win32con
-                    win32gui.ShowWindow(self.game_hwnd, win32con.SW_RESTORE)
-                focus_error = None
-                try:
-                    win32gui.SetForegroundWindow(self.game_hwnd)
-                except pywintypes.error as exc:
-                    # Windows may deny foreground activation even for a valid HWND.
-                    focus_error = exc
+            if desktop.foreground_window() != self.game_hwnd:
+                # The desktop may deny activation even for a valid window.
+                focus_error = desktop.activate_window(self.game_hwnd)
                 # Activation of another thread's window is asynchronous. Do not
                 # interpret an immediate foreground check as a failed request.
                 if self._wait_for_game_focus(2):
@@ -323,12 +307,12 @@ class GeneralGameEnv(gym.Env):
                       "with Alt+Tab or a click. (Ctrl+F12 stops)", flush=True)
                 if self._wait_for_game_focus(10):
                     return True
-                foreground = win32gui.GetForegroundWindow()
+                foreground = desktop.foreground_window()
                 raise RuntimeError(
                     f"Unable to focus the game window: target HWND={self.game_hwnd}, "
-                    f"title={win32gui.GetWindowText(self.game_hwnd)!r}; "
+                    f"title={desktop.window_title(self.game_hwnd)!r}; "
                     f"foreground HWND={foreground}, "
-                    f"title={win32gui.GetWindowText(foreground)!r}. "
+                    f"title={desktop.window_title(foreground)!r}. "
                     "Switch to the game when prompted, or rerun with --start-delay 5."
                 ) from focus_error
         return False
@@ -337,10 +321,9 @@ class GeneralGameEnv(gym.Env):
         """Allow ten seconds to switch back, with held inputs released."""
         self._check_stop()
         if self.game_hwnd:
-            import win32gui
-            if not win32gui.IsWindow(self.game_hwnd):
+            if not desktop.window_exists(self.game_hwnd):
                 raise RuntimeError("The selected game window has closed")
-            if win32gui.GetForegroundWindow() != self.game_hwnd:
+            if desktop.foreground_window() != self.game_hwnd:
                 held_keys = self.active_keys.copy()
                 started = time.monotonic()
                 while True:
@@ -353,8 +336,8 @@ class GeneralGameEnv(gym.Env):
                     # resumes. Recheck each press in case focus is lost again.
                     for key in held_keys:
                         self._check_stop()
-                        if (not win32gui.IsWindow(self.game_hwnd) or
-                                win32gui.GetForegroundWindow() != self.game_hwnd):
+                        if (not desktop.window_exists(self.game_hwnd) or
+                                desktop.foreground_window() != self.game_hwnd):
                             break
                         self.active_keys.add(key)
                         self._set_key(key, True)
@@ -366,13 +349,12 @@ class GeneralGameEnv(gym.Env):
         return False
 
     def _wait_for_game_focus(self, timeout):
-        import win32gui
         deadline = time.monotonic() + timeout
         while True:
             self._check_stop()
-            if not win32gui.IsWindow(self.game_hwnd):
+            if not desktop.window_exists(self.game_hwnd):
                 raise RuntimeError("The selected game window has closed")
-            if win32gui.GetForegroundWindow() == self.game_hwnd:
+            if desktop.foreground_window() == self.game_hwnd:
                 return True
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -415,8 +397,14 @@ class GeneralGameEnv(gym.Env):
         if self._executing_realtime:
             self._assert_game_focus()
 
+    def _confine_pointer(self):
+        confine = getattr(desktop, "confine_pointer", None)
+        if confine is not None and self.game_hwnd:
+            confine(self.game_hwnd)
+
     def _execute_one_step(self, action):
         self._check_realtime_input()
+        self._confine_pointer()
         mouse, keys = action
         if (len(mouse) != 3 or any(isinstance(value, bool) or not isinstance(value, Integral)
                                    for value in mouse) or
@@ -442,6 +430,7 @@ class GeneralGameEnv(gym.Env):
             result = inputs.move_mouse(x, y)
             if result is False or result is None:
                 raise RuntimeError("Input mouse movement failed")
+            self._confine_pointer()
         if wheel:
             self._check_realtime_input()
             result = inputs.scroll(clicks=int(wheel))
@@ -483,6 +472,12 @@ class GeneralGameEnv(gym.Env):
                     self._action_timer.close()
                     self._action_timer = None
         finally:
-            if self.capture_control is not None:
-                self.capture_control.stop()
-                self.capture_control = None
+            try:
+                if self.capture_control is not None:
+                    self.capture_control.stop()
+                    self.capture_control = None
+            finally:
+                try:
+                    desktop.close_input()
+                finally:
+                    desktop.close_display()

@@ -1,11 +1,11 @@
 <h1 align="center">Lumine2 Client</h1>
-<p align="center">Windows game interaction and real-time evaluation</p>
+<p align="center">Game interaction and real-time evaluation on Windows and Linux</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 <p align="center"><a href="../README.md">Overview</a> · <a href="#quick-start">Quick start</a> · <a href="docs/INSTALL.md">Installation</a> · <a href="docs/CONFIGURATION.md">Configuration</a> · <a href="../server/README.md">Server</a></p>
 
 Capture the current game screen, request the next action from the model server, and execute the returned keyboard and mouse input. The game keeps running while inference and execution overlap; each step is logged with its result and timing.
 
-**Requirements:** Windows · Python 3.10+ · An open game · A reachable model server.
+**Requirements:** Windows, or a Linux desktop ([experimental](docs/INSTALL.md#linux)) · Python 3.10+ · An open game · A reachable model server.
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -29,7 +29,7 @@ In **Windows PowerShell**, enter the checkout’s `client/` directory and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Installer steps: **prepare Python → install Client → check the entry point**, with bilingual step comments and progress messages.
+Installer steps: **prepare Python → install Client → check the entry point**, with bilingual step comments and progress messages. On Linux, run `bash install.sh` instead and follow the [Linux notes](docs/INSTALL.md#linux).
 
 Continue after `Client installation complete` appears.
 
@@ -85,7 +85,8 @@ The client reads the operating mode from the server; no extra mode flag is neede
 
 ```text
 client/
-├── install.ps1       Environment and dependency setup
+├── install.ps1       Environment and dependency setup (Windows)
+├── install.sh        Environment setup and desktop checks (Linux)
 ├── lumine2_client/
 │   ├── run.py                Real-time evaluation scheduler
 │   ├── cli.py                Arguments, prompt assembly, placeholder replacement and startup
@@ -98,9 +99,14 @@ client/
 │   │   ├── interruptible.py  Interruptible client wrapper; resets once at startup
 │   │   └── action_protocol.py  Action parsing, mouse splitting, key mapping and timing constants
 │   └── env/
-│       ├── game_env.py       Gymnasium wrapper: capture, focus and timed action execution
-│       ├── windows_input.py  Keyboard, mouse buttons, relative movement and scrolling
-│       └── stop_hotkey.py    Ctrl+F12 and the shared stop event
+│       ├── game_env.py         Gymnasium wrapper: capture, focus and timed action execution
+│       ├── stop_hotkey.py      Ctrl+F12 and the shared stop event
+│       ├── windows_desktop.py  Windows: capture, window focus and key state
+│       ├── windows_input.py    Windows: keyboard, mouse buttons, relative movement and scrolling
+│       ├── linux_desktop.py    Linux: window focus, key state and backend entry points
+│       ├── linux_input.py      Linux: uinput virtual keyboard and mouse
+│       ├── linux_capture.py    Linux: portal/PipeWire and X11 capture through GStreamer
+│       └── linux_x11.py        Linux: X11/XWayland window lookup through libX11
 ├── prompts/          Game prompts and mode endings
 ├── config.json       User configuration
 ├── docs/             Installation and configuration
@@ -108,7 +114,7 @@ client/
 └── run.py            Python command-line entry
 ```
 
-Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules. `game_env.py` includes the high-precision `ActionTimer`.
+Dependencies flow from `run` → `cli` → `config` / `model` / `env`. `lumine2_client/model/action_protocol.py` is shared by `run`, `cli`, `config` and `model`, and defines the prompt-aligned `OBS_FPS`, `ACTION_FPS` and `NUM_CHUNK` timing constants. `env` does not depend on the other project modules; `env/__init__.py` selects the Windows or Linux backend. `game_env.py` includes the high-precision `ActionTimer`.
 
 After restructuring the package or changing its command entry point, rerun `python -m pip install -e .`.
 

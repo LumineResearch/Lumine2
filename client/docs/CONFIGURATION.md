@@ -62,6 +62,8 @@ The client reads connection settings from environment variables. It also loads `
   </tbody>
 </table>
 
+On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma, otherwise the portal or X11), `kwin`, or `portal`. `KDE_CAPTURE_FPS` sets the KWin capture rate (default 8), and `POINTER_CONFINE=0` disables keeping the virtual pointer inside the selected game window.
+
 Temperature and top-p are configured on the server; the client does not send sampling parameters. The service must expose `/health`, `/reset` and `/v1/chat/completions`, with context and reasoning settings reported by `/health`.
 
 <a id="games"></a>
@@ -107,7 +109,7 @@ The configuration file is required. It defaults to `config.json` in `client/`; u
 
 Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game settings > top-level settings**. The `games` object is optional. Its keys must exactly match prompt filenames in `prompts/games/` without `.txt`, including the `_cn` / `_en` suffix; the English version is a separate game entry. Unmatched names produce a warning, and the game uses the top-level defaults.
 
-`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found.
+`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found. On Linux, a Proton/Wine game keeps the same Windows executable name, and a native game uses the name of its binary; see the [Linux notes](INSTALL.md#linux).
 
 ```json
 {
@@ -181,7 +183,7 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
   </tbody>
 </table>
 
-Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display.
+Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display. On Linux, a Wayland session lets you pick the display in its screen-sharing dialog and ignores `--monitor-index`; an X11 session numbers the primary display 1.
 
 <a id="modes"></a>
 

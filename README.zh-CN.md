@@ -24,7 +24,7 @@
 - **强零样本跨游戏泛化：** 在从未见过训练数据的情况下，零样本完整通关《赛博朋克 2077：往日之影》资料片主线。在覆盖多品类的 **35 款评测游戏**（含 **14 款训练外游戏**，如《崩坏：星穹铁道》《影之刃零》）中均能持续推进数小时剧情。
 - **消费级显卡就能跑：** 可在**单张 RTX 5090 D v2（24 GB）**上与游戏同卡实时共跑（5 Hz 视觉观测、30 Hz 键鼠输出，200 ms 实时预算），满上下文峰值显存仅 **14.1 GB**，同卡共跑《原神》平均单步仅 **136 ms**。
 - **双时间尺度记忆与双模式运行：** [SASH](server/docs/ARCHITECTURE.zh-CN.md) 在 128K 上下文内同时保留 **24 秒近期画面** 与 **15 轮跨分钟推理情节**；支持 **Adaptive Thinking（动态思考）** 与 **Instant（低延迟纯动作）** 两种模式。
-- **全栈开放生态：** 开源实时推理引擎（`server/`）、Windows 实时评测客户端（`client/`）、覆盖 **134 款游戏共 8,788 小时**的 [1080p@60Hz 游戏数据集](https://huggingface.co/datasets/LumineResearch/Lumine2-data) 以及 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 与 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) 两个模型权重。
+- **全栈开放生态：** 开源实时推理引擎（`server/`）、支持 Windows 并实验性支持 Linux 的实时评测客户端（`client/`）、覆盖 **134 款游戏共 8,788 小时**的 [1080p@60Hz 游戏数据集](https://huggingface.co/datasets/LumineResearch/Lumine2-data) 以及 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 与 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) 两个模型权重。
 
 ## 组件与系统要求
 
@@ -37,7 +37,7 @@
     </td>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Client</h3>
-      <p align="center">画面捕获与系统级键鼠执行<br>可编辑游戏提示词<br><sub>Windows · Python 3.10+</sub></p>
+      <p align="center">画面捕获与系统级键鼠执行<br>可编辑游戏提示词<br><sub>Windows · Linux（实验性） · Python 3.10+</sub></p>
       <p align="center"><a href="client/README.zh-CN.md">了解组件</a> · <a href="client/docs/INSTALL.zh-CN.md">安装指南</a> · <a href="client/docs/CONFIGURATION.zh-CN.md">配置附录</a></p>
     </td>
   </tr>
@@ -46,7 +46,7 @@
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
 | **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2） | 3.13 | NVIDIA **RTX 5090** 或 **H100**（目前仅在这两款显卡上完成适配与测试，其他型号不保证可用）；CUDA **13.0 / 13.3**；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
-| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
+| **客户端**（`client/`） | Windows 10 / 11；Linux 桌面（[实验性](client/docs/INSTALL.zh-CN.md#linux)） | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
 
@@ -187,6 +187,26 @@ $env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
 
 </details>
 
+<details>
+<summary>可选：Linux 客户端（实验性）</summary>
+
+Client 也可以在 CachyOS、Bazzite 等 Linux 桌面上运行，支持通过 Proton/Wine 启动的游戏和原生游戏。在桌面会话的终端中安装，并用相同的参数启动：
+
+```bash
+cd client
+bash install.sh
+export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
+./.venv/bin/python run.py \
+  --process-name "Cyberpunk2077.exe" \
+  --game "cyberpunk_2077_cn" \
+  --instruction "推进游戏主线剧情" \
+  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
+```
+
+在 Wayland 下，桌面会在倒计时前询问要共享哪块显示器。运行环境、权限、焦点跟踪和停止热键与 Windows 有几处不同，详见 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)。
+
+</details>
+
 <a id="output-format"></a>
 
 ## Special Token 与输出格式
@@ -228,7 +248,7 @@ Lumine 2 在 Qwen3.5 词表上新增了 5 个特殊 token。图像和对话轮�
 
 ## 动作空间与按键
 
-每个动作覆盖接下来的 200 ms：`dx dy wheel` 是这一步内鼠标的相对位移和滚轮量，之后是 6 个 33 ms 的按键切片，实现 30 Hz 键盘控制。每个切片列出按住的键，以空格开头；空切片表示不按任何键。连续切片中出现的键保持按住，未列出的键则松开。Client 在 Windows 上以系统级键鼠事件执行。
+每个动作覆盖接下来的 200 ms：`dx dy wheel` 是这一步内鼠标的相对位移和滚轮量，之后是 6 个 33 ms 的按键切片，实现 30 Hz 键盘控制。每个切片列出按住的键，以空格开头；空切片表示不按任何键。连续切片中出现的键保持按住，未列出的键则松开。Client 以系统级键鼠事件执行。
 
 动作词表共 85 个键：
 
@@ -274,13 +294,14 @@ Lumine2/
 │   ├── install.sh
 │   ├── start.sh
 │   └── LICENSE                   Apache 2.0
-└── client/                       Windows 游戏客户端
+└── client/                       Windows 与 Linux 游戏客户端
     ├── docs/                     安装 · 配置
     ├── lumine2_client/           画面捕获、窗口聚焦、键鼠输入与评测循环
     ├── prompts/                  游戏提示词（games/）与模式模板（modes/）
     ├── tests/                    包结构与安装脚本测试
     ├── config.json               任务与游戏配置
     ├── install.ps1
+    ├── install.sh
     └── run.py                    Python 命令行入口
 ```
 
@@ -317,3 +338,5 @@ Lumine2/
 
 > [!IMPORTANT]
 > **最后一步非常容易被忽视，请务必确认已关闭！** 即使 Windows 和游戏内的鼠标灵敏度都已恢复默认，也需要单独关闭此选项。它会根据鼠标移动速度调整指针位移，可能导致模型在 GUI 中移动过头、难以准确点击按钮。
+
+在 Linux 上，对应的设置是把客户端虚拟鼠标的指针加速配置设为**平坦（flat）**，详见 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)。
