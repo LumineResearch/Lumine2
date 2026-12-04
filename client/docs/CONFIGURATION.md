@@ -62,6 +62,8 @@ The client reads connection settings from environment variables. It also loads `
   </tbody>
 </table>
 
+On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma, otherwise the portal or X11), `kwin`, or `portal`. `KDE_CAPTURE_FPS` sets the KWin capture rate (default 8), and `POINTER_CONFINE=0` disables keeping the virtual pointer inside the selected game window.
+
 Temperature and top-p are configured on the server; the client does not send sampling parameters. The service must expose `/health`, `/reset` and `/v1/chat/completions`, with context and reasoning settings reported by `/health`.
 
 <a id="games"></a>
@@ -105,9 +107,9 @@ The configuration file is required. It defaults to `config.json` in `client/`; u
   </tbody>
 </table>
 
-Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game settings > top-level settings**. The `games` object is optional. Its keys must exactly match prompt filenames in `prompts/games/` without `.txt`, including the `_cn` / `_en` suffix; the English version is a separate game entry. Unmatched names produce a warning, and the game uses the top-level defaults.
+Precedence is **CLI arguments** (`--instruction`, `--process-name`, `--window-id`, `--manual-focus`) **> per-game settings > top-level settings**. Use at most one of the last three. The `games` object is optional. Its keys must exactly match prompt filenames in `prompts/games/` without `.txt`, including the `_cn` / `_en` suffix; the English version is a separate game entry. Unmatched names produce a warning, and the game uses the top-level defaults.
 
-`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found.
+`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found. On Linux, a Proton/Wine game keeps the same Windows executable name, and a native game uses the name of its binary; see the [Linux notes](INSTALL.md#linux).
 
 ```json
 {
@@ -154,6 +156,16 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
       <td valign="top" style="overflow-wrap: anywhere;">Read from <code>config.json</code>; if absent, switch to the game manually</td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--window-id</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Handle of the open game window to focus and control: an X11 window id on Linux, an HWND on Windows (untested there), decimal or <code>0x</code> hex; <code>process_<wbr>name</code> in the config is ignored</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Not set</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--manual-focus</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Control the window that is in front after the start delay; <code>process_<wbr>name</code> in the config is ignored</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--start-delay</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Seconds to wait before controlling the game</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>5</code></td>
@@ -169,6 +181,11 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--stop-on-stdin-close</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Stop as soon as standard input closes, so that a program that started the client, such as the <a href="INSTALL.md#control-panel">control panel</a>, can stop it on any system; needs <code>--game</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">JSONL log path</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>execution_<wbr>data/<wbr>general_<wbr>game_<wbr>async_<wbr>&lt;timestamp&gt;.jsonl</code></td>
@@ -181,7 +198,7 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
   </tbody>
 </table>
 
-Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display.
+Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display. On Linux, a Wayland session lets you pick the display in its screen-sharing dialog and ignores `--monitor-index`; an X11 session numbers the primary display 1.
 
 <a id="modes"></a>
 
