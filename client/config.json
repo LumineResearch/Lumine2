@@ -31,6 +31,11 @@
       "instruction": "Progress through the main storyline",
       "handoff_release_keys": ["W", "A", "S", "D"],
       "process_name": "Spider-Man2.exe"
+    },
+    "vampire_survivors_en": {
+      "instruction": "Survive as long as possible, collect experience gems, and choose upgrades on the Level Up screen",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "VampireSurvivors.exe"
     }
   }
 }
