@@ -62,6 +62,8 @@ The client reads connection settings from environment variables. It also loads `
   </tbody>
 </table>
 
+On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma, otherwise the portal or X11), `kwin`, or `portal`.
+
 Temperature and top-p are configured on the server; the client does not send sampling parameters. The service must expose `/health`, `/reset` and `/v1/chat/completions`, with context and reasoning settings reported by `/health`.
 
 <a id="games"></a>
