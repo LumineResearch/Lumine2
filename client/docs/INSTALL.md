@@ -231,6 +231,16 @@ This lets every program of the logged-in user create input devices, which is one
 
 </details>
 
+### Multi-GPU
+
+The client does not use CUDA, but the server does. On a machine with more than one NVIDIA GPU, run from `client/`:
+
+```bash
+./.venv/bin/python -m lumine2_client.gpu --shell
+```
+
+It lists the local GPUs, marks the RTX 5090 / H100 that the server supports, and prints the `CUDA_VISIBLE_DEVICES` export for the recommended card. Use `--check-server` to compare the running server's GPU, and `--json` for scripts. An RTX 3080 (SM86, 10 GB) is not supported by the server.
+
 ### Run
 
 Open the game, enter a playable scene, then run from `client/`:
