@@ -24,6 +24,8 @@ def parse_args(argv=None):
     parser.add_argument("--start-delay", type=float, default=5,
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
+    parser.add_argument("--capture-window", action="store_true",
+                        help="Capture the selected game window instead of the monitor; requires a game process")
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
     parser.add_argument("--execution-data-path", type=Path)
     parser.add_argument("--config", type=Path,
@@ -113,6 +115,8 @@ def run_evaluation(run_loop, argv=None):
     games = list_games()
     select_game(args, games)
     apply_config(args, games)
+    if args.capture_window and not args.process_name:
+        raise ValueError("--capture-window needs --process-name or a process_name in the game configuration")
     print(f"Instruction: {args.instruction}", flush=True)
     print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
     from lumine2_client.env.game_env import GeneralGameEnv
@@ -139,7 +143,7 @@ def run_evaluation(run_loop, argv=None):
             stop.wait(args.start_delay)
             game = GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
                                   monitor_index=args.monitor_index, stop_event=stop.event,
-                                  process_name=args.process_name)
+                                  process_name=args.process_name, capture_window=args.capture_window)
             try:
                 with save_path.open("a", encoding="utf-8") as fout:
                     run_loop(game, model, args, fout, system_prompt=system_prompt)

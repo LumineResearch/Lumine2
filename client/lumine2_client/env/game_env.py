@@ -18,6 +18,7 @@ from gymnasium import spaces
 import numpy as np
 
 from lumine2_client.env import windows_input as inputs
+from lumine2_client.env.action_continuity import Observation
 
 
 MOUSE_BUTTON_MAPPING = {"LMB": "left", "MMB": "middle", "RMB": "right"}
@@ -98,7 +99,7 @@ class ActionTimer:
 
 class GeneralGameEnv(gym.Env):
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None):
+                 *, stop_event=None, process_name=None, capture_window=False):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
@@ -125,7 +126,12 @@ class GeneralGameEnv(gym.Env):
         self.game_hwnd = None
         self.game_pid = None
         self.process_name = process_name
+        self.capture_window = capture_window
         try:
+            if self.capture_window:
+                if not self.process_name:
+                    raise ValueError("Window capture requires a process name")
+                self._attach_game()
             self._init_capture()
         except BaseException:
             self.close()
@@ -149,7 +155,8 @@ class GeneralGameEnv(gym.Env):
 
     def _init_capture(self):
         from windows_capture import WindowsCapture, Frame, InternalCaptureControl
-        capture = WindowsCapture(cursor_capture=True, monitor_index=self.monitor_index)
+        target = ({"window_hwnd": self.game_hwnd} if self.capture_window else {"monitor_index": self.monitor_index})
+        capture = WindowsCapture(cursor_capture=True, **target)
 
         @capture.event
         def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
@@ -247,7 +254,8 @@ class GeneralGameEnv(gym.Env):
         self._check_stop()
         self._execute_no_op_action()
         if self.process_name:
-            self._attach_game()
+            if not self.capture_window:
+                self._attach_game()
             self.refocus_game_window()
         import win32gui
         import win32process
@@ -379,7 +387,30 @@ class GeneralGameEnv(gym.Env):
                 return False
             self._wait(min(0.05, remaining))
 
-    def step(self, action, *, keep_inputs=None):
+    def continuity_focus(self):
+        """Identify the focused window without waiting or restoring any input."""
+        import win32gui
+
+        hwnd = win32gui.GetForegroundWindow()
+        return hwnd if hwnd and (not self.game_hwnd or hwnd == self.game_hwnd) else None
+
+    def continuity_observation(self, visual_feedback):
+        """Read an immutable capture snapshot without refocusing or waiting."""
+        if self.capture_closed.is_set() or self.capture_error is not None:
+            return None
+        with self.frame_lock:
+            frame, frame_id, captured = self.frame_buffer, self.frame_num, self.frame_captured_monotonic
+        if frame is None or captured is None:
+            return None
+        signature = ()
+        if visual_feedback:
+            import cv2
+
+            thumb = cv2.resize(frame[:, :, :3], (20, 12), interpolation=cv2.INTER_AREA)
+            signature = tuple(map(int, thumb.mean(axis=2).ravel()))
+        return Observation(frame_id, captured, signature, frame.shape[:2])
+
+    def step(self, action, *, keep_inputs=None, on_slice=None):
         """Execute every slice of one batch, optionally keeping inputs held.
 
         No observation is captured here; the coordinator in run.py takes its
@@ -393,6 +424,8 @@ class GeneralGameEnv(gym.Env):
             self._executing_realtime = True
             for slice_action in action:
                 self._execute_one_step(slice_action)
+                if on_slice is not None:
+                    on_slice(slice_action)
             self._check_realtime_input()
             if keep_inputs is not None:
                 retain_inputs = bool(keep_inputs())
