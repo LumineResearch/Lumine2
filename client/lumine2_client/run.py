@@ -32,7 +32,8 @@ class RetryBackoff:
         return max(0.0, self.deadline - time.perf_counter())
 
 
-def _execute_batch(game, action, timing, release_keys, next_response=None):
+def _execute_batch(game, action, timing, release_keys, next_response=None, *, continuity=None,
+                   next_requested_at=0.0, predicted_latency=0.0):
     def successor_ready():
         # While the next batch is still being inferred, release_keys (movement,
         # from config.json) stop at the boundary. Other held inputs may bridge a
@@ -63,7 +64,23 @@ def _execute_batch(game, action, timing, release_keys, next_response=None):
 
     timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter())
     try:
-        game.step(action, keep_inputs=successor_ready)
+        if continuity is None:
+            game.step(action, keep_inputs=successor_ready)
+        else:
+            focus = game.continuity_focus()
+            observation = game.continuity_observation(continuity.settings.visual_feedback)
+            trace = {"model_frames": action, "executed_frames": [], "extension": None,
+                     "predicted_latency_ms": predicted_latency * 1000,
+                     "next_request_monotonic": next_requested_at if next_response is not None else None,
+                     "observation_monotonic": observation.captured_at if observation is not None else None,
+                     "reason": "action_interrupted"}
+            timing["action_continuity"] = trace
+
+            def adaptive_handoff():
+                return continuity.handoff(game, action, next_response, next_requested_at, predicted_latency,
+                                          focus, observation, trace)
+
+            game.step(action, keep_inputs=adaptive_handoff, on_slice=trace["executed_frames"].append)
     finally:
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
         timing["action_target_duration_ms"] = len(action) * game.action_duration * 1000
@@ -73,10 +90,15 @@ def _execute_batch(game, action, timing, release_keys, next_response=None):
 
 
 def run_loop(game, model_client, args, fout, *, system_prompt):
+    from lumine2_client.env.action_continuity import ActionContinuity, ContinuitySettings, LatencyEstimate
     from lumine2_client.model.action_protocol import parse_output
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
 
     instruction = args.instruction
+    settings = getattr(args, "action_continuity", ContinuitySettings())
+    continuity = ActionContinuity(settings, args.action_profile) if settings.mode == "adaptive" else None
+    latency = LatencyEstimate() if continuity is not None else None
+    requested_at = 0.0
 
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
@@ -105,9 +127,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             records.popleft()
 
     def submit_observation():
-        nonlocal requests
+        nonlocal requests, requested_at
         game._check_stop()
         obs, metadata = game.observe()
+        if continuity is not None:
+            requested_at = time.monotonic()
         observations[requests] = dict(metadata, request_queued_at_unix=time.time(), instruction=instruction)
         future = inference_executor.submit(
             infer_action, model_client, obs,
@@ -140,6 +164,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         if received_at is None:
             received_at = record["inference_finished_monotonic"]
         record.update(observations.pop(record["observation_index"], {}))
+        if continuity is not None and "error" not in record:
+            latency.observe(record.get("inference_latency_ms", 0.0) / 1000)
         record.update(
             response_elapsed_ms=(received_at - started) * 1000,
             action_status="inference_error" if "error" in record else "empty_action",
@@ -231,9 +257,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                 queued = None
                 game._check_stop()
                 active_timing = {}
-                executing = action_executor.submit(
-                    _execute_batch, game, action, active_timing,
-                    args.handoff_release_keys, pending)
+                handoff = {} if latency is None else dict(continuity=continuity, next_requested_at=requested_at,
+                                                         predicted_latency=latency.seconds)
+                executing = action_executor.submit(_execute_batch, game, action, active_timing,
+                                                    args.handoff_release_keys, pending, **handoff)
                 active_record["action_status"] = "executing"
 
             flush_records()

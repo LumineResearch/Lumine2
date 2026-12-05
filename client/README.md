@@ -64,6 +64,25 @@ Match the API port to Server in step 2. `--start-delay 5` waits five seconds bef
 
 Client connects to the already-running service specified by `MODEL_API_URL` and loads the Cyberpunk 2077 prompt. Switch to the game window during the countdown; stop with **Ctrl+F12** or **Ctrl+C**. Set tasks and process names in [config.json](config.json), or use `--game`, `--instruction` and `--process-name`.
 
+### Optional adaptive movement handoff
+
+The default handoff uses the existing release-key configuration. To continue a held movement across a variable-latency reply, add these optional settings to your existing configuration:
+
+```json
+{
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 250, "visual_feedback": true},
+  "games": {
+    "cyberpunk_2077_en": {
+      "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
+    }
+  }
+}
+```
+
+Assign `continuous` only to movement keys that can safely stay held in your game's current configuration. Other supported values are `pulse`, `model_timed`, `relative_motion`, and `unknown`. Mouse buttons and relative motion follow model timing. An absent game profile retains zero movement after the batch. Adaptive mode checks observation freshness and foreground focus during the wait. With visual feedback enabled, a small thumbnail change also has to support the handoff. Stops, new action batches, disconnects and the operator stop hotkey release the retained keys. Evaluation logs include the original and completed model slices, held interval and release reason.
+
+With a windowed game, use `--capture-window` and the selected game process so the model and the visual handoff check receive the same window. The client's monitor capture remains the default.
+
 For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
 
 ## 2. Find the Details
