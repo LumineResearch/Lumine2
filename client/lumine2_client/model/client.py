@@ -21,6 +21,7 @@ import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import orjson
 import requests
@@ -39,11 +40,11 @@ DEFAULT_MODEL    = "Lumine2"
 MODES = {True: "reasoning", False: "instant"}
 
 
-def make_model_client():
+def make_model_client(*, endpoint=None):
     """Return a context manager that yields a ready ModelClient."""
     _load_dotenv()
     return ModelClient(
-        api_url=_resolve_api_url(),
+        api_url=normalize_endpoint(endpoint) if endpoint is not None else _resolve_api_url(),
         model=_getenv("MODEL_NAME", default=DEFAULT_MODEL),
         api_key=_getenv("MODEL_API_KEY"),
         max_tokens=int(_getenv("MODEL_MAX_TOKENS", default="512")),
@@ -263,6 +264,22 @@ class ModelClient:
         self.last_reasoning_context = context
         return content
 
+
+
+def normalize_endpoint(value):
+    """Accept a server root, a v1 root or a complete chat endpoint."""
+    raw = value.strip().rstrip('/')
+    parsed = urlsplit(raw)
+    if (parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or any(ch.isspace() for ch in raw)):
+        raise ValueError('expected an HTTP or HTTPS server URL without credentials, query or fragment')
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError('server port is outside the supported range')
+    if raw.endswith('/v1/chat/completions'):
+        return raw
+    if raw.endswith('/v1'):
+        return raw + '/chat/completions'
+    return raw + '/v1/chat/completions'
 
 
 def _resolve_api_url():
