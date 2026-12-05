@@ -1289,18 +1289,27 @@ def _vit_rope_uncached(H, W, vit_w):
 
 def _vit_block(x, vb, cos, sin, vit_w):
     N    = x.shape[0]
+    tp_sharded = bool(getattr(vit_w, "tp_sharded", False))
+    tp_ctx = get_tp_ctx() if tp_sharded else None
+    heads = int(getattr(vit_w, "local_heads", vit_w.heads)) if tp_sharded else vit_w.heads
     h_fp8, sa = fused_layer_norm_fp8_tensor(x, vb.n1w, vb.n1b)
     qkv_raw   = fp8_linear_tensor(h_fp8, sa, vb.qkv_fp8, vb.qkv_s)
-    q, k, v   = fused_vit_qkv_bias_rope(qkv_raw, vb.qkv_b, cos, sin, vit_w.heads)
+    q, k, v   = fused_vit_qkv_bias_rope(qkv_raw, vb.qkv_b, cos, sin, heads)
     attn      = flash_attn_func(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))  # [1,N,H,D]
     attn_fp8, sa2 = fp8_quant_tensor(attn.reshape(N, -1))
-    fused_add_bias_(x, fp8_linear_tensor(attn_fp8, sa2, vb.proj_fp8, vb.proj_s), vb.proj_b)
+    proj_out  = fp8_linear_tensor(attn_fp8, sa2, vb.proj_fp8, vb.proj_s)
+    if tp_ctx is not None:
+        tp_ctx.allreduce_bf16_(proj_out)
+    fused_add_bias_(x, proj_out, vb.proj_b)
     h_fp8, sa = fused_layer_norm_fp8_tensor(x, vb.n2w, vb.n2b)
     fc1_fp8, sa2 = fused_bias_gelu_fp8q(
         fp8_linear_tensor(h_fp8, sa, vb.fc1_fp8, vb.fc1_s),
         vb.fc1_b, pad_to=vb.fc2_fp8.shape[1],
     )
-    fused_add_bias_(x, fp8_linear_tensor(fc1_fp8, sa2, vb.fc2_fp8, vb.fc2_s), vb.fc2_b)
+    fc2_out   = fp8_linear_tensor(fc1_fp8, sa2, vb.fc2_fp8, vb.fc2_s)
+    if tp_ctx is not None:
+        tp_ctx.allreduce_bf16_(fc2_out)
+    fused_add_bias_(x, fc2_out, vb.fc2_b)
     return x
 
 def _vit_forward_eager(pixel_values, grid_thw, vit_w):

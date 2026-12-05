@@ -18,6 +18,7 @@ import ctypes
 import multiprocessing as mp
 from multiprocessing import shared_memory
 import os
+import signal
 import threading
 import time
 import traceback
@@ -135,6 +136,10 @@ def _rank1_worker_main(
     shm = None
     tp_ctx = None
     try:
+        try:
+            ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)
+        except Exception:
+            pass
         for k, v in env_snapshot.items():
             os.environ[k] = v
         os.environ["TP_SIZE"] = "2"

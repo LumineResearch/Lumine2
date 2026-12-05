@@ -248,16 +248,22 @@ def validate_nv12_pair(
 
 
 def load_p2p_ext():
-    """JIT-compile and cache the SM90 NV12 P2P CUDA C++ extension."""
+    """JIT-compile and cache the TP2 P2P CUDA C++ extension."""
     global _EXT_MOD
     if _EXT_MOD is not None:
         return _EXT_MOD
     from torch.utils.cpp_extension import load
 
-    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "9.0")
+    arch_tag = "sm90"
+    if torch.cuda.is_available():
+        maj, min_ = torch.cuda.get_device_capability()
+        arch_tag = f"sm{maj}{min_}"
+        os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{maj}.{min_}")
+    else:
+        os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "9.0")
     src = str(Path(__file__).resolve().with_name("tp2_p2p_ext.cu"))
     build_dir = os.environ.get("TORCH_EXTENSIONS_DIR", "/tmp/h100_torch_ext")
-    ext_dir = Path(build_dir) / "tp2_p2p_ext"
+    ext_dir = Path(build_dir) / f"tp2_p2p_ext_{arch_tag}"
     ext_dir.mkdir(parents=True, exist_ok=True)
     _EXT_MOD = load(
         name="tp2_p2p_ext",

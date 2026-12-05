@@ -297,6 +297,53 @@ class SM90TP2Tests(unittest.TestCase):
             part_sum += h_r @ fc2_w[:, a:b].t()
         torch.testing.assert_close(part_sum + fc2_b, ref_mlp, rtol=1e-10, atol=1e-10)
 
+    def test_vit_block_tp_sharded_calls_allreduce_and_local_heads(self):
+        import os
+        from unittest.mock import MagicMock, patch
+        if "sash.engine" not in sys.modules and not os.environ.get("MODEL_PATH"):
+            self.skipTest("MODEL_PATH is required to import sash.engine")
+        import sash.engine as eng
+
+        n, hidden, heads, local_heads, pad_k = 4, 16, 4, 2, 16
+        vb = SimpleNamespace(
+            n1w=torch.ones(hidden), n1b=torch.zeros(hidden),
+            qkv_fp8=torch.zeros(1), qkv_s=torch.ones(1), qkv_b=torch.zeros(3 * hidden // 2),
+            proj_fp8=torch.zeros(1), proj_s=torch.ones(1), proj_b=torch.zeros(hidden),
+            n2w=torch.ones(hidden), n2b=torch.zeros(hidden),
+            fc1_fp8=torch.zeros(1), fc1_s=torch.ones(1), fc1_b=torch.zeros(pad_k),
+            fc2_fp8=torch.zeros((hidden, pad_k)), fc2_s=torch.ones(1), fc2_b=torch.zeros(hidden),
+        )
+        vit_w = SimpleNamespace(hidden=hidden, heads=heads, local_heads=local_heads, tp_sharded=True)
+        x = torch.zeros((n, hidden), dtype=torch.bfloat16)
+        cos = torch.ones((n, hidden // heads), dtype=torch.bfloat16)
+        sin = torch.zeros((n, hidden // heads), dtype=torch.bfloat16)
+
+        mock_ctx = MagicMock()
+        mock_ctx.allreduce_bf16_.side_effect = lambda t: t
+        seen_heads = []
+
+        def fake_rope(qkv_raw, qkv_b, c, s, h):
+            seen_heads.append(h)
+            q = torch.zeros((n, h, hidden // heads), dtype=torch.bfloat16)
+            return q, q.clone(), q.clone()
+
+        with (
+            patch.object(eng, "get_tp_ctx", return_value=mock_ctx),
+            patch.object(eng, "fused_layer_norm_fp8_tensor", side_effect=lambda *a: (a[0], torch.ones(n))),
+            patch.object(eng, "fp8_linear_tensor", side_effect=lambda inp, sa, w, ws: torch.ones((n, hidden), dtype=torch.bfloat16)),
+            patch.object(eng, "fused_vit_qkv_bias_rope", side_effect=fake_rope),
+            patch.object(eng, "flash_attn_func", return_value=torch.zeros((1, n, local_heads, hidden // heads), dtype=torch.bfloat16)),
+            patch.object(eng, "fp8_quant_tensor", return_value=(torch.zeros((n, hidden // 2)), torch.ones(n))),
+            patch.object(eng, "fused_bias_gelu_fp8q", return_value=(torch.zeros((n, pad_k)), torch.ones(n))),
+            patch.object(eng, "fused_add_bias_", side_effect=lambda dst, src, b: dst.add_(src)),
+        ):
+            out = eng._vit_block(x, vb, cos, sin, vit_w)
+
+        self.assertEqual(seen_heads, [local_heads])
+        self.assertEqual(mock_ctx.allreduce_bf16_.call_count, 2)
+        self.assertTrue(torch.allclose(out, torch.full_like(out, 2.0)))
+
+
     def test_action_grammar_sparse_head_covers_upper_half_special_tokens(self):
         import os
         from unittest.mock import patch

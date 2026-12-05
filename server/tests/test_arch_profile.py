@@ -103,6 +103,12 @@ class ArchProfileTests(unittest.TestCase):
         self.assertEqual(prof.draft_block_h, 128)
         self.assertFalse(prof.draft_use_fp16)
 
+    def test_sm120_tp2_enables_unified_decode_graph_by_default(self):
+        prof = ap.resolve_arch_profile((12, 0), sm_count=36, kv_heads=2, env={"TP_SIZE": "2"})
+        self.assertEqual(prof.tp_size, 2)
+        self.assertTrue(prof.unified_decode_graph)
+        self.assertEqual(prof.decode_nsplit, 32)
+
     def test_env_flags_disable_sm90_defaults(self):
         off = {
             "UNIFIED_DECODE_GRAPH": "0",

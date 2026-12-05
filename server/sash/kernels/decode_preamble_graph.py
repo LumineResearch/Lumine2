@@ -257,6 +257,8 @@ def install(ex):
     from sash.diagnostics import spec_diag
 
     use_unified = is_unified_decode_graph_enabled(ex.tok.device)
+    if getattr(ex, "tp_ctx", None) is not None and not use_unified:
+        raise RuntimeError("TP_SIZE=2 requires UNIFIED_DECODE_GRAPH=1")
     if use_unified:
         # Validate contiguous underlying storage layout of conv & rec snapshots once at startup.
         for d in ex.dn.values():
