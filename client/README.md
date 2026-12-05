@@ -64,6 +64,16 @@ Match the API port to Server in step 2. `--start-delay 5` waits five seconds bef
 
 Client connects to the already-running service specified by `MODEL_API_URL` and loads the Cyberpunk 2077 prompt. Switch to the game window during the countdown; stop with **Ctrl+F12** or **Ctrl+C**. Set tasks and process names in [config.json](config.json), or use `--game`, `--instruction` and `--process-name`.
 
+### Connect to an alternative inference service
+
+Use `--model-api-url` to select a compatible service for one run. A server root, `/v1` root, or complete `/v1/chat/completions` URL works. For example, after starting a local service on port 8765:
+
+```powershell
+python run.py --game cyberpunk_2077_en --model-api-url http://127.0.0.1:8765
+```
+
+The option takes precedence over `MODEL_API_URL` and `MODEL_BASE_URL` for that invocation. Only a service that implements the [Lumine API](../server/docs/API.md) can drive the evaluation loop. It has to expose `/health` and `/reset` and return Lumine actions. Instant mode sends `action_only`. Reasoning mode also expects `reasoning_context.history`. The service controls sampling and context policy. Client installation and the default SASH connection use the existing setup.
+
 For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
 
 ## 2. Find the Details
