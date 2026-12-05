@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +28,21 @@ class ModelEndpointTests(unittest.TestCase):
                       'https://user@host', 'https://host?mode=local', 'http://host#section', 'http://two words'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 normalize_endpoint(value)
+
+
+    def test_reverse_proxy_mount_and_authorized_sibling_routes(self):
+        mount = 'https://example.test/proxy/v1/chat/completions/lumine'
+        health = dict(reasoning=False, force_thinking_steps=-1, action_window_frames=120, max_len=131072)
+        with patch.dict(os.environ, {'MODEL_API_KEY':'test-key'}), TemporaryDirectory() as directory:
+            with make_model_client(endpoint=mount) as client, patch.object(client, '_request') as request:
+                request.return_value.json.return_value = health
+                self.assertEqual(client.check_server_config(log_path=Path(directory)/'client'), health)
+                request.assert_called_once_with('get', mount+'/health',
+                                                headers={'Authorization':'Bearer test-key'}, timeout=60.0)
+                request.reset_mock()
+                client.reset()
+                request.assert_called_once_with('post', mount+'/reset',
+                                                headers={'Authorization':'Bearer test-key'}, timeout=10)
 
 
 if __name__ == '__main__':

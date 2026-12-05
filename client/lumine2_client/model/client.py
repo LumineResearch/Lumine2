@@ -109,11 +109,21 @@ class ModelClient:
     def reasoning_history(self):
         return self.server_reasoning is True
 
+    def _service_route(self, suffix):
+        parts = urlsplit(self.api_url)
+        completion = '/v1/chat/completions'
+        if parts.path.endswith(completion):
+            return parts._replace(path=parts.path.removesuffix(completion) + suffix).geturl()
+        return self.api_url
+
+    def _authorization(self):
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
     def check_server_config(self, *, log_path):
         """Validate server-owned context policy, select the mode, and log it."""
-        health_url = self.api_url.replace("/v1/chat/completions", "/health")
+        health_url = self._service_route("/health")
         try:
-            response = self._request("get", health_url, timeout=self.timeout)
+            response = self._request("get", health_url, headers=self._authorization(), timeout=self.timeout)
             response.raise_for_status()
             health = response.json()
         except (requests.RequestException, ValueError) as exc:
@@ -166,9 +176,9 @@ class ModelClient:
         """Call POST /reset on the server to clear KV cache and history."""
         self.last_reasoning_context = None
         self.last_request_timing = None
-        reset_url = self.api_url.replace("/v1/chat/completions", "/reset")
+        reset_url = self._service_route("/reset")
         try:
-            self._request("post", reset_url, timeout=10).raise_for_status()
+            self._request("post", reset_url, headers=self._authorization(), timeout=10).raise_for_status()
         except requests.RequestException as exc:
             raise RuntimeError(f"Server reset failed: {exc}") from exc
 
@@ -184,7 +194,7 @@ class ModelClient:
             "max_tokens": self.max_tokens,
             "stream": False,
         }
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **self._authorization()}
         if self.reasoning_history:
             payload["include_reasoning_context"] = True
             if observation_index is not None:
@@ -196,8 +206,6 @@ class ModelClient:
             # Instant mode: the server forces <|action_start|> and masks all
             # thought markers (action_only_v1), so replies are actions only.
             payload["action_only"] = True
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
         encode_started = perf_counter()
         encoded_payload = orjson.dumps(payload)
         encode_ms = (perf_counter() - encode_started) * 1000
@@ -271,7 +279,7 @@ def normalize_endpoint(value):
     raw = value.strip().rstrip('/')
     parsed = urlsplit(raw)
     if (parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username is not None
-            or parsed.query or parsed.fragment or any(ch.isspace() for ch in raw)):
+            or '?' in raw or '#' in raw or any(ch.isspace() or ord(ch)<32 for ch in raw)):
         raise ValueError('expected an HTTP or HTTPS server URL without credentials, query or fragment')
     if parsed.port is not None and not 1 <= parsed.port <= 65535:
         raise ValueError('server port is outside the supported range')
