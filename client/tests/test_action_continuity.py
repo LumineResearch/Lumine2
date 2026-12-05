@@ -20,6 +20,7 @@ class Game:
         self.focus = 1
         self.freshness = None
         self.change_scene = False
+        self.stalled = False
 
     def _release_keys(self, keys):
         self.active_keys.difference_update(keys)
@@ -28,8 +29,9 @@ class Game:
         return self.focus
 
     def continuity_observation(self, visual_feedback):
+        level = 110 if self.stalled else 106 + round(self.time * 20)
         return Observation(round(self.time*100), self.time if self.freshness is None else self.freshness,
-                           (255,) * 8 if self.change_scene else (110,) * 8)
+                           (255,) * 8 if self.change_scene else (level,) * 8)
 
     def step(self, action, *, keep_inputs=None, on_slice=None):
         for motion, keys in action:
@@ -103,6 +105,13 @@ class ActionContinuityTests(unittest.TestCase):
         keep, record, _ = self.run_handoff(.33, reply=STOP)
         self.assertFalse(keep)
         self.assertEqual("successor_stopped_or_changed_intent", record["reason"])
+        self.assertEqual(set(), self.game.active_keys)
+
+    def test_releases_when_fresh_frames_stop_showing_progress(self):
+        self.game.stalled = True
+        keep, record, _ = self.run_handoff(.60)
+        self.assertFalse(keep)
+        self.assertEqual("no_visual_progress", record["reason"])
         self.assertEqual(set(), self.game.active_keys)
 
     def test_focus_loss_scene_change_stale_capture_cancellation_and_disconnect_release(self):

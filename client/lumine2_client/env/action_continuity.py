@@ -135,6 +135,7 @@ class ActionContinuity:
             reason = self.invalid_observation(now, observation if pending else previous, previous, require_motion=pending)
             if reason:
                 return False
+            motion_reference = previous
             while True:
                 if game.stop_event.is_set():
                     reason = "operator_stop"
@@ -148,6 +149,14 @@ class ActionContinuity:
                     reason = self.invalid_observation(now, previous, current)
                     if reason:
                         return False
+                    if current.frame_id < previous.frame_id:
+                        reason = "stale_observation"
+                        return False
+                    if self.settings.visual_feedback and now - motion_reference.captured_at >= self.max_frame_age:
+                        reason = self.invalid_observation(now, motion_reference, current, require_motion=True)
+                        if reason:
+                            return False
+                        motion_reference = current
                     previous = current
                     if now >= deadline:
                         reason = "extension_budget_elapsed"
