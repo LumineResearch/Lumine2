@@ -125,6 +125,22 @@
 
 配置项名写错、类型不对或按键名不支持时，启动时会直接报错。
 
+<a id="adaptive-handoff"></a>
+
+### 自适应移动续接
+
+在 `config.json` 顶层将 `action_continuity.mode` 设为 `adaptive`，并在对应的 `games.<game>` 中配置 `action_profile`，即可启用。默认模式 `default` 沿用上面的批次交接按键。动作配置为空时不会自适应延长任何按键。
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `action_continuity.max_extension_ms` | `180` | 0 至 250 的整数。续接最晚在最后一片结束后的设定时限或预测动作回复时刻停止，以较早者为准。设为 0 可跳过续接等待。 |
+| `action_continuity.visual_feedback` | `true` | 检查现有捕获画面是否显示持续运动，遇到场景突变或停滞时松键。开启或关闭都要求画面仍然新鲜，且前台窗口没有变化。 |
+| `games.<game>.action_profile` | `{}` | 将动作协议中的按键映射为 `continuous`、`pulse`、`model_timed`、`relative_motion` 或 `unknown`。只有明确标记为 `continuous` 的键盘移动键可以续接。 |
+
+续接只保持最后两片动作都包含且仍按住的移动键。其他输入遵循模型时序。收到停止指令、失去焦点、超时、请求失败或收到不兼容的回复时会松键。带内联思考的回复不参与动作延迟估计，收到后松开续接的移动键。
+
+比较不同模式时，用 `action_slices_finished_monotonic` 或 `action_slices_duration_ms` 统计模型六片动作的执行时间。`action_overrun_ms` 也按六片动作计算。`action_finished_monotonic` 标记包含交接在内的工作线程返回时间。自适应续接时长和结束原因记录在 `action_continuity` 中。
+
 <a id="command-line"></a>
 
 ## C. 命令行参数

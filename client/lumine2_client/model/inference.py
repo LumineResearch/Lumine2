@@ -99,7 +99,10 @@ def infer_action(model_client, frame, instruction, system_message,
                   inference_finished_at_unix=time.time())
     latency_start = record.get("request_started_monotonic", started)
     latency_end = record.get("response_received_monotonic", finished)
-    emitted = bool(thought)
+    raw_output = record["raw_output"]
+    # A tagged thought can be empty after parsing but still took a reasoning turn.
+    emitted = bool(thought) or (isinstance(raw_output, str)
+                               and "<|thought_start|>" in raw_output.partition("<|action_start|>")[0])
     record.update(thought=thought, action_string=action,
                   inference_status="error" if "error" in record else "completed",
                   inference_latency_ms=(latency_end - latency_start) * 1000,

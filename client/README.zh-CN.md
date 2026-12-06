@@ -66,6 +66,23 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 
 分机部署时，将示例中的 `MODEL_API_URL` 替换为 `http://<服务器地址>:<端口>/v1/chat/completions`，端口须与 Server 一致。完整流程与日志说明见[安装指南](docs/INSTALL.zh-CN.md)，连接参数见[配置附录](docs/CONFIGURATION.zh-CN.md#connection)。
 
+### 可选的自适应移动续接
+
+默认沿用已有的批次松键配置。若希望在等待下一批动作时短暂保持已按住的移动键，可把以下设置合并到现有配置中。
+
+```json
+{
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 180, "visual_feedback": true},
+  "games": {
+    "cyberpunk_2077_en": {
+      "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
+    }
+  }
+}
+```
+
+只有明确标记为 `continuous` 的移动键可在最后一片动作执行完后继续保持。自适应等待默认 180 ms，硬上限 250 ms。带思考的回复不计入动作延迟估计，收到这类回复后会松开续接的移动键。日志分别记录六片动作的完成时间和续接时长。[自适应续接设置和日志字段](docs/CONFIGURATION.zh-CN.md#adaptive-handoff)
+
 ## 2. 按需查阅
 
 | 需要做什么 | 文档 |
@@ -116,4 +133,4 @@ client/
 
 ## 4. 许可证
 
-本项目的代码与文档采用 [Apache License 2.0](LICENSE)。第三方依赖保留各自许可证及版权声明。
+本项目的代码与文档采用 [Apache License 2.0](../LICENSE)。第三方依赖保留各自许可证及版权声明。

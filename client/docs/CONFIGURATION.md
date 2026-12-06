@@ -125,6 +125,22 @@ Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game
 
 Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` and are case-insensitive, for example `Up`, `Shift`, `Space` and `LB`. Unknown settings, incorrect types and unsupported key names cause startup errors.
 
+<a id="adaptive-handoff"></a>
+
+### Adaptive movement handoff
+
+Set `action_continuity.mode` to `adaptive` at the top level of `config.json` and assign an `action_profile` under `games.<game>` to opt in. The default `mode` is `default`, which uses the batch-handoff keys above. An empty action profile allows no adaptive holds.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `action_continuity.max_extension_ms` | `180` | Integer from 0 to 250. The hold ends at the earlier of this limit from the last slice and the predicted action reply time. Set 0 to skip the adaptive wait. |
+| `action_continuity.visual_feedback` | `true` | Require evidence of motion in the existing capture and release on a scene change or a stall. A fresh frame and unchanged foreground window are required in either setting. |
+| `games.<game>.action_profile` | `{}` | Map protocol key names to `continuous`, `pulse`, `model_timed`, `relative_motion`, or `unknown`. Only keyboard movement explicitly marked `continuous` can be extended. |
+
+An extension can hold a movement key only when it is still down and present in both final slices. Other inputs follow model timing. A stop, focus loss, expired deadline, failed request, or incompatible reply ends the hold. The client excludes replies with an inline thought from the action latency estimate and releases held movement when it receives one.
+
+For comparisons across modes, use `action_slices_finished_monotonic` or `action_slices_duration_ms` for the six model slices. `action_overrun_ms` uses the slice duration. `action_finished_monotonic` marks worker return after any handoff. Adaptive logs record the held duration and reason under `action_continuity`.
+
 <a id="command-line"></a>
 
 ## C. Command-Line Arguments

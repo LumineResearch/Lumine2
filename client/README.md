@@ -66,6 +66,23 @@ Client connects to the already-running service specified by `MODEL_API_URL` and 
 
 For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
 
+### Optional adaptive movement handoff
+
+The default handoff uses the existing release-key configuration. To continue a held movement while the next action is pending, merge these settings into your game's configuration.
+
+```json
+{
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 180, "visual_feedback": true},
+  "games": {
+    "cyberpunk_2077_en": {
+      "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
+    }
+  }
+}
+```
+
+Only explicitly profiled `continuous` movement keys can stay held after the last slice. The adaptive timeout defaults to 180 ms and is capped at 250 ms. Replies containing a thought are excluded from the latency estimate and release any continued movement when received. The client logs six-slice completion and the handoff interval separately. [Adaptive handoff settings and log fields](docs/CONFIGURATION.md#adaptive-handoff)
+
 ## 2. Find the Details
 
 | Your task | Documentation |
@@ -116,4 +133,4 @@ After restructuring the package or changing its command entry point, rerun `pyth
 
 ## 4. License
 
-Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses and copyright notices.
+Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](../LICENSE). Third-party dependencies retain their respective licenses and copyright notices.
