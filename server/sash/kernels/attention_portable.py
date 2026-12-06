@@ -350,10 +350,20 @@ def _sdpa_flash_prefill(q, k, v, causal: bool):
     return out.to(q.dtype).transpose(1, 2)
 
 
+_IS_ROCM = getattr(torch.version, "hip", None) is not None
+
+
 def _launch_triton_prefill(q, k, v, causal: bool):
     B, Lq, H, D = q.shape
     Lk, KH = k.shape[1], k.shape[2]
-    if D > 128:
+    if _IS_ROCM:
+        # AMD RDNA3 has 64 KB LDS/CU; keep tiles and pipeline depth within 64 KB.
+        if D > 128:
+            head_dim, block_m, block_n, warps, stages = 256, 32, 32, 4, 1
+        else:
+            head_dim = triton.next_power_of_2(D) if D >= 16 else 16
+            block_m, block_n, warps, stages = 64, 64, 4, 1
+    elif D > 128:
         # 32x64 with 2 stages fits Ada/Blackwell GeForce's 99 KB shared-memory limit,
         # doubles grid occupancy over 64x64, and pipelines K/V loads (~2x faster than 64x64x1).
         head_dim, block_m, block_n, warps, stages = 256, 32, 64, 4, 2
@@ -432,7 +442,8 @@ def flash_attn_with_kvcache(
 
     num_splits = 16
     g_pad = max(16, triton.next_power_of_2(G))
-    block_n = 64
+    block_n = 32 if _IS_ROCM else 64
+    num_stages = 1 if _IS_ROCM else 2
     part_o = torch.empty((B, T, H, num_splits, D), dtype=torch.float32, device=q.device)
     part_m = torch.empty((B, T, H, num_splits), dtype=torch.float32, device=q.device)
     part_l = torch.empty((B, T, H, num_splits), dtype=torch.float32, device=q.device)
@@ -455,7 +466,7 @@ def flash_attn_with_kvcache(
         BLOCK_N=block_n,
         NUM_SPLITS=num_splits,
         num_warps=4,
-        num_stages=2,
+        num_stages=num_stages,
     )
 
     _kv_attn_reduce_kernel[(H, B * T)](

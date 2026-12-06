@@ -94,6 +94,8 @@ def _cutlass_dtype(torch_dtype: torch.dtype):
 
 
 def _check_sm120(device: torch.device) -> None:
+    if getattr(torch.version, "hip", None) is not None:
+        raise RuntimeError("SM120 FMHA kernel requires an NVIDIA SM120 GPU, not AMD ROCm")
     major, minor = torch.cuda.get_device_capability(device)
     if not (major == 12 and minor == 0):
         raise RuntimeError(

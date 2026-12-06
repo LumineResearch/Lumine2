@@ -187,9 +187,33 @@ VIT_THETA        = 10000.0  # vision RoPE theta (same across model sizes)
 
 # ── FP8 quant ─────────────────────────────────────────────────────────────────
 _FP8MAX = float(torch.finfo(torch.float8_e4m3fn).max)  # 448.0
+_FP8_QUANT_CHUNK_THRESHOLD = 64_000_000
+_FP8_QUANT_CHUNK_ELEMS = 32_000_000
 
 def fp8_quant_w(w):
     from sash.kernels.decode_dequant import require_finite_weights
+    if w.ndim >= 2 and w.numel() > _FP8_QUANT_CHUNK_THRESHOLD:
+        # Chunk huge weights (e.g. lm_head [248320, 4096] = 1B elems / 4 GB fp32)
+        # to cap peak VRAM and avoid ROCm reduction hangs on >2 GB tensors.
+        rows = w.shape[0]
+        row_elems = max(1, w.numel() // rows)
+        chunk = max(1, _FP8_QUANT_CHUNK_ELEMS // row_elems)
+        amax = torch.zeros((), dtype=torch.float32, device=w.device)
+        for i in range(0, rows, chunk):
+            c = w[i : i + chunk]
+            require_finite_weights(c)
+            amax = torch.maximum(amax, c.float().abs().max())
+        amax = amax.clamp(min=1e-12)
+        scale_w = _FP8MAX / amax
+        w_fp8 = torch.empty(w.shape, dtype=torch.float8_e4m3fn, device=w.device)
+        for i in range(0, rows, chunk):
+            w_fp8[i : i + chunk] = (
+                (w[i : i + chunk].float() * scale_w)
+                .clamp(-_FP8MAX, _FP8MAX)
+                .to(torch.float8_e4m3fn)
+            )
+        scale_s = (1.0 / scale_w).to(torch.float32).view(1, 1).expand(1, rows).contiguous()
+        return w_fp8, scale_s
     require_finite_weights(w)
     amax    = w.float().abs().max().clamp(min=1e-12)
     scale_w = _FP8MAX / amax
@@ -212,16 +236,21 @@ def fp8_quant_w_tensor(w):
 
 _ARCH_PROFILE = get_arch_profile(DEVICE)
 _USE_FAST_ACCUM = _ARCH_PROFILE.use_fast_accum
+_SUPPORTS_FP8_MM = _ARCH_PROFILE.supports_fp8_mm
 
 
 def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
-    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell)."""
+    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell),
+    or BF16 W8A16 matmul fallback on GPUs without hardware FP8 MMA (e.g. AMD RDNA3)."""
     shape = x_fp8.shape
     x2d   = x_fp8.reshape(-1, shape[-1])
-    out   = torch._scaled_mm(
-        x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
-        out_dtype=DTYPE, use_fast_accum=_USE_FAST_ACCUM,
-    )
+    if _SUPPORTS_FP8_MM:
+        out = torch._scaled_mm(
+            x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
+            out_dtype=DTYPE, use_fast_accum=_USE_FAST_ACCUM,
+        )
+    else:
+        out = F.linear(x2d.to(DTYPE) * (scale_a * scale_s).to(DTYPE), w_fp8.to(DTYPE))
     return out.reshape(*shape[:-1], w_fp8.shape[0])
 
 _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
@@ -229,6 +258,8 @@ _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
 
 def _rowwise_fp8_supported() -> bool:
     """cuBLASLt's row-wise FP8 recipe needs Hopper or newer; Ada (SM89) reports otherwise."""
+    if not _SUPPORTS_FP8_MM:
+        return False
     try:
         probe = torch.zeros(16, 16, device=DEVICE).to(torch.float8_e4m3fn)
         torch._scaled_mm(
@@ -246,6 +277,8 @@ _ROWWISE_FP8 = _rowwise_fp8_supported() if torch.cuda.is_available() else False
 
 
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
+    if not _SUPPORTS_FP8_MM:
+        return False
     if not _ROWWISE_FP8:
         return True
     return M >= 64 and not (K == 4096 and N == 10304)
@@ -266,7 +299,14 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
         if raw_ok:
             return raw, scale_a, scale_s
         return fp8_epilogue_scale(raw, scale_a, scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
-    return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+    if _SUPPORTS_FP8_MM:
+        return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+    x_bf16 = x2d.to(DTYPE) * scale_a.to(DTYPE)
+    if M <= 4:
+        return fp8w_bf16a_gemm(x_bf16, w_fp8, scale_s).reshape(*shape[:-1], N)
+    out = F.linear(x_bf16, w_fp8.to(DTYPE))
+    out.mul_(scale_s.to(DTYPE))
+    return out.reshape(*shape[:-1], N)
 
 def fp8_linear(x_fp8, scale_a, w_fp8, scale_s):
     return _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok=False)

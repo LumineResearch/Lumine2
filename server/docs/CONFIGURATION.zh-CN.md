@@ -512,7 +512,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fa2</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa3</code> | <code style="white-space: normal; overflow-wrap: anywhere;">portable</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）、fa2 或 portable（PyTorch SDPA /<wbr> Triton）。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2（未安装 flash-attn 时回退为 portable）。</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）、fa2 或 portable（PyTorch SDPA /<wbr> Triton）。默认在 ROCm 上使用 portable，在 SM90 上使用 fa3，在其他 GPU 上使用 fa2（未安装 flash-attn 时回退为 portable）。</td>
     </tr>
   </tbody>
 </table>

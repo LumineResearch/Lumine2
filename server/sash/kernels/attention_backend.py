@@ -6,12 +6,21 @@ ATTENTION_BACKEND = (config.get_str("ATTENTION_BACKEND") or config.recommended_b
 
 if ATTENTION_BACKEND == "fa3":
     import torch
-    if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
+    is_rocm = getattr(torch.version, "hip", None) is not None
+    if torch.cuda.is_available() and (is_rocm or torch.cuda.get_device_capability() != (9, 0)):
         major, minor = torch.cuda.get_device_capability()
+        if is_rocm:
+            try:
+                gcn = (getattr(torch.cuda.get_device_properties(), "gcnArchName", "") or "").split(":", 1)[0]
+            except Exception:
+                gcn = ""
+            gpu_tag = f"ROCm {gcn}" if gcn else f"ROCm ({major}, {minor})"
+        else:
+            gpu_tag = f"SM{major}{minor}"
         raise RuntimeError(
             f"The FA3 build targets Hopper SM90 (H20/H100/H200/GH200); this GPU is "
-            f"SM{major}{minor}. RTX 5090/SM120 needs a different backend/build; "
-            f"no silent FA2 fallback. Set ATTENTION_BACKEND=fa2 to use the FA2 build."
+            f"{gpu_tag}. RTX 5090/SM120 and ROCm GPUs need a different backend/build; "
+            f"no silent FA2 fallback. Set ATTENTION_BACKEND=fa2 or portable instead."
         )
     try:
         from flash_attn_interface import flash_attn_func, flash_attn_with_kvcache

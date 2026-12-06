@@ -221,9 +221,10 @@ class PagedFP8Backend(KVCacheBackend):
             self.uses_sm120_prefill = sm120_fmha.is_available()
         self.uses_triton_fp8_prefill = (
             not self.uses_sm120_prefill
-            and arch.capability >= (8, 9)
+            and (arch.is_rocm or arch.capability >= (8, 9))
             and (head_dim & (head_dim - 1)) == 0
         )
+        self.triton_prefill_use_fp8_dot = arch.supports_fp8_mm
 
     def init_executor_state(self, ex, max_seq_len: int, device) -> None:
         from sash.kernels import paged_kv as _pkv
@@ -298,7 +299,9 @@ class PagedFP8Backend(KVCacheBackend):
             )
             return o.unsqueeze(0) if nc == 1 else _pkv.merge_split_kv(o, lse, T, nc)
         if self.uses_triton_fp8_prefill:
-            return _pkv.fused_prefill_attn_fp8_paged(q, kc, vc, end, self.sm_scale)
+            return _pkv.fused_prefill_attn_fp8_paged(
+                q, kc, vc, end, self.sm_scale, use_fp8_dot=self.triton_prefill_use_fp8_dot,
+            )
         k_all = _pkv.paged_gather_tokens(kc, 0, end).to(self.dtype)
         v_all = _pkv.paged_gather_tokens(vc, 0, end).to(self.dtype)
         return flash_attn_func(q, k_all, v_all, causal=True)
@@ -363,7 +366,10 @@ class PagedFP8Backend(KVCacheBackend):
             q = torch.zeros((1, 16, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)
             kv_len = min(256, self.max_seq_len)
             for nsplit in (1, 2):
-                _pkv.fused_prefill_attn_fp8_paged(q, kc, vc, kv_len, self.sm_scale, nsplit=nsplit)
+                _pkv.fused_prefill_attn_fp8_paged(
+                    q, kc, vc, kv_len, self.sm_scale,
+                    nsplit=nsplit, use_fp8_dot=self.triton_prefill_use_fp8_dot,
+                )
         for t_q in (1, 16, 17, 64, 893, 896):
             for nc in (2, 16):
                 o_s = torch.empty((t_q * nc, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)

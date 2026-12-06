@@ -169,8 +169,8 @@ SETTINGS: tuple[Setting, ...] = (
        "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
        choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention: fa3 (Hopper), fa2, or portable (PyTorch SDPA / Triton). Default: fa3 on SM90, fa2 elsewhere (portable if flash-attn is absent).",
-       "预填充注意力后端，可选 fa3（Hopper）、fa2 或 portable（PyTorch SDPA / Triton）。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2（未安装 flash-attn 时回退为 portable）。",
+       "Prefill attention: fa3 (Hopper), fa2, or portable (PyTorch SDPA / Triton). Default: portable on ROCm, fa3 on SM90, fa2 elsewhere (portable if flash-attn is absent).",
+       "预填充注意力后端，可选 fa3（Hopper）、fa2 或 portable（PyTorch SDPA / Triton）。默认在 ROCm 上使用 portable，在 SM90 上使用 fa3，在其他 GPU 上使用 fa2（未安装 flash-attn 时回退为 portable）。",
        choices=("fa2", "fa3", "portable")),
     _s("SM90_FA3_KV", "bool", "1", HARDWARE,
        "SM90: contiguous FP8 KV cache with FA3 prefill.",
@@ -307,9 +307,11 @@ def _module_installed(name: str) -> bool:
 
 
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper; fall back to portable when flash-attn is absent."""
+    """FA3 only builds for Hopper; ROCm and flash-attn-less installs fall back to portable."""
     try:
         import torch
+        if getattr(torch.version, "hip", None) is not None:
+            return "portable"
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
             return "fa2" if _module_installed("flash_attn") else "portable"
     except Exception:

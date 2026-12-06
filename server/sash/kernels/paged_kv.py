@@ -254,13 +254,15 @@ def _prefill_attn_split_kernel_fp8_paged(
     PAGE: tl.constexpr,
     BLOCK_QT: tl.constexpr,
     BLOCK_N: tl.constexpr,
+    USE_FP8_DOT: tl.constexpr = True,
 ):
-    """GQA-packed paged-FP8 causal prefill using native SM89+ FP8 Tensor Cores.
+    """GQA-packed paged-FP8 causal prefill using native SM89+ FP8 Tensor Cores,
+    or in-register BF16 dequantization when ``USE_FP8_DOT=False`` (e.g. RDNA3).
 
     Packs BLOCK_QT query tokens x G query heads into M = BLOCK_QT * G rows so
     all G query heads share a single FP8 page load for K and V. Uses a runtime
     ``nsplit`` to avoid post-warmup Triton JIT specializations across context
-    lengths while saturating SMs up to 128K.
+    lengths while saturating SMs/CUs up to 128K.
     """
     pid_m = tl.program_id(0)
     pid_kh = tl.program_id(1)
@@ -280,8 +282,11 @@ def _prefill_attn_split_kernel_fp8_paged(
         + h_pos[:, None].to(tl.int64) * sq_h
         + offs_d[None, :].to(tl.int64) * sq_d
     )
-    q_raw = tl.load(q_ptrs, mask=m_mask[:, None], other=0.0).to(tl.float32)
-    q_fp8 = tl.clamp(q_raw, -448.0, 448.0).to(tl.float8e4nv)
+    if USE_FP8_DOT:
+        q_raw = tl.load(q_ptrs, mask=m_mask[:, None], other=0.0).to(tl.float32)
+        q_mat = tl.clamp(q_raw, -448.0, 448.0).to(tl.float8e4nv)
+    else:
+        q_mat = tl.load(q_ptrs, mask=m_mask[:, None], other=0.0).to(tl.bfloat16)
 
     hi = tl.minimum(s0 + (pid_m + 1) * BLOCK_QT, Lk)
     num_blocks = tl.cdiv(hi, BLOCK_N)
@@ -327,8 +332,10 @@ def _prefill_attn_split_kernel_fp8_paged(
             + (in_pg + offs_n)[:, None].to(tl.int64) * sk_t
             + offs_d[None, :]
         )
-        k_fp8 = tl.load(k_ptrs, mask=n_mask[:, None], other=0.0)
-        qk = tl.dot(q_fp8, tl.trans(k_fp8)) * qk_scale
+        k_tile = tl.load(k_ptrs, mask=n_mask[:, None], other=0.0)
+        if not USE_FP8_DOT:
+            k_tile = k_tile.to(tl.bfloat16)
+        qk = tl.dot(q_mat, tl.trans(k_tile)) * qk_scale
         visible = (n_pos[None, :] <= q_causal_pos[:, None]) & n_mask[None, :]
         qk = tl.where(visible, qk, float("-inf"))
         m_ij = tl.maximum(m_i, tl.max(qk, 1))
@@ -342,12 +349,18 @@ def _prefill_attn_split_kernel_fp8_paged(
             + (in_pg + offs_n)[:, None].to(tl.int64) * sv_t
             + offs_d[None, :]
         )
-        v_fp8 = tl.load(v_ptrs, mask=n_mask[:, None], other=0.0)
-        acc = tl.dot((p * 448.0).to(tl.float8e4nv), v_fp8, acc)
+        v_tile = tl.load(v_ptrs, mask=n_mask[:, None], other=0.0)
+        if USE_FP8_DOT:
+            acc = tl.dot((p * 448.0).to(tl.float8e4nv), v_tile, acc)
+        else:
+            acc = tl.dot(p.to(tl.bfloat16), v_tile.to(tl.bfloat16), acc)
         m_i = m_ij
 
     l_safe = tl.where(l_i > 0.0, l_i, 1.0)
-    out_val = acc / (l_safe[:, None] * 448.0)
+    if USE_FP8_DOT:
+        out_val = acc / (l_safe[:, None] * 448.0)
+    else:
+        out_val = acc / l_safe[:, None]
     lse_val = tl.where(l_i > 0.0, m_i + tl.math.log2(l_safe), float("-inf"))
     tl.store(o_ptrs, out_val.to(O_PART.type.element_ty), mask=m_mask[:, None])
     tl.store(lse_ptrs, lse_val, mask=m_mask)
@@ -360,6 +373,7 @@ def fused_prefill_attn_fp8_paged(
     kv_len: int,
     sm_scale: float,
     nsplit: int | None = None,
+    use_fp8_dot: bool = True,
 ) -> torch.Tensor:
     """Direct paged-FP8 causal prefill without gathering/dequantizing KV to BF16.
 
@@ -369,10 +383,22 @@ def fused_prefill_attn_fp8_paged(
     KH, PAGE = kpool.shape[1], kpool.shape[2]
     assert H % KH == 0, f"H={H} must be a multiple of KH={KH}"
     G = H // KH
-    block_qt = max(1, 64 // G)
-    while block_qt * G < 16:
-        block_qt *= 2
-    block_n = min(128, PAGE)
+    is_rocm = getattr(torch.version, "hip", None) is not None
+    if (not use_fp8_dot) or is_rocm:
+        # BF16 dots use 2x tile bytes; keep tiles & pipeline depth within RDNA3's 64 KB LDS.
+        block_qt = max(1, 32 // G)
+        while block_qt * G < 16:
+            block_qt *= 2
+        block_n = min(32, PAGE)
+        num_warps = 4
+        num_stages = 1
+    else:
+        block_qt = max(1, 64 // G)
+        while block_qt * G < 16:
+            block_qt *= 2
+        block_n = min(128, PAGE)
+        num_warps = 8
+        num_stages = 2
     if nsplit is None:
         if kv_len <= 2048:
             nsplit = 1
@@ -397,7 +423,8 @@ def fused_prefill_attn_fp8_paged(
             0, lse.stride(1), lse.stride(2),
             sm_scale, Lq, kv_len, kv_len - Lq, 1,
             G=G, D=D, PAGE=PAGE, BLOCK_QT=block_qt, BLOCK_N=block_n,
-            num_warps=8, num_stages=2,
+            USE_FP8_DOT=use_fp8_dot,
+            num_warps=num_warps, num_stages=num_stages,
         )
         return out
 
@@ -412,7 +439,8 @@ def fused_prefill_attn_fp8_paged(
         lse_part.stride(1), lse_part.stride(0), lse_part.stride(2),
         sm_scale, Lq, kv_len, kv_len - Lq, nsplit,
         G=G, D=D, PAGE=PAGE, BLOCK_QT=block_qt, BLOCK_N=block_n,
-        num_warps=8, num_stages=2,
+        USE_FP8_DOT=use_fp8_dot,
+        num_warps=num_warps, num_stages=num_stages,
     )
     return merge_split_kv(o_part.view(Lq * nsplit, H, D), lse_part.view(Lq * nsplit, H), Lq, nsplit)
 
