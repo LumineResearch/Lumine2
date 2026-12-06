@@ -64,6 +64,16 @@ Match the API port to Server in step 2. `--start-delay 5` waits five seconds bef
 
 Client connects to the already-running service specified by `MODEL_API_URL` and loads the Cyberpunk 2077 prompt. Switch to the game window during the countdown; stop with **Ctrl+F12** or **Ctrl+C**. Set tasks and process names in [config.json](config.json), or use `--game`, `--instruction` and `--process-name`.
 
+### Connect to an alternative inference service
+
+Use `--model-api-url` to select a compatible service for one run. The standard setup starts and connects to the official SASH Server. The option accepts a server root, a `/v1` root, or a complete `/v1/chat/completions` or `/chat/completions` URL. This command connects to a compatible local service already running on port 8765.
+
+```powershell
+python run.py --game cyberpunk_2077_en --model-api-url http://127.0.0.1:8765
+```
+
+The option takes precedence over `MODEL_API_URL` and `MODEL_BASE_URL` for that invocation. The service must provide Lumine actions and expose `/health` and `/reset`. Instant mode sends `action_only`. Reasoning mode also expects `reasoning_context.history`. The service controls sampling and context policy. Use the final service URL because the client treats redirects as errors. [Lumine API](../server/docs/API.md) · [Connection settings](docs/CONFIGURATION.md#connection)
+
 For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
 
 ## 2. Find the Details
@@ -116,4 +126,4 @@ After restructuring the package or changing its command entry point, rerun `pyth
 
 ## 4. License
 
-Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses and copyright notices.
+Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](../LICENSE). Third-party dependencies retain their respective licenses and copyright notices.

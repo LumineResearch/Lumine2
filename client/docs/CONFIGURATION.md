@@ -20,7 +20,11 @@ The default address is `http://localhost:8000` on the same PC: the game and Clie
 
 </details>
 
-The client reads connection settings from environment variables. It also loads `.env` from `client/` and the current working directory; existing environment variables take precedence.
+Use `--model-api-url URL` to select a compatible service for one run. The client checks the flag, then `MODEL_API_URL`, then `MODEL_BASE_URL`, and finally uses `http://localhost:8000`. It loads `.env` from `client/` and the current working directory, with existing environment variables taking precedence over `.env`.
+
+All three settings accept a server root, a `/v1` root, or a complete `/v1/chat/completions` or `/chat/completions` URL. A mount prefix is preserved. With `https://example.org/lumine/v1/chat/completions` as the endpoint, the client sends health and reset requests to `https://example.org/lumine/health` and `https://example.org/lumine/reset`. The legacy `https://example.org/lumine/chat/completions` URL uses the same health and reset routes.
+
+When `MODEL_API_KEY` is set, the client sends a bearer credential on health, reset, and completion requests. Use the final URL because redirect responses are treated as errors. The client warns when a key is configured for a non-loopback HTTP endpoint. Use HTTPS to protect the credential in transit.
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <thead><tr>
@@ -36,7 +40,7 @@ The client reads connection settings from environment variables. It also loads `
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>MODEL_<wbr>API_<wbr>URL</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">Full <code>/<wbr>v1/<wbr>chat/<wbr>completions</code> URL; overrides <code>MODEL_<wbr>BASE_<wbr>URL</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Server or chat endpoint URL. Takes precedence over <code>MODEL_<wbr>BASE_<wbr>URL</code>.</td>
       <td valign="top" style="overflow-wrap: anywhere;">Unset</td>
     </tr>
     <tr>
@@ -62,7 +66,7 @@ The client reads connection settings from environment variables. It also loads `
   </tbody>
 </table>
 
-Temperature and top-p are configured on the server; the client does not send sampling parameters. The service must expose `/health`, `/reset` and `/v1/chat/completions`, with context and reasoning settings reported by `/health`.
+The service configures temperature and top-p. It must expose the selected chat endpoint and its companion `/health` and `/reset` routes, with context and reasoning settings reported by `/health`. [Lumine API](../../server/docs/API.md)
 
 <a id="games"></a>
 
@@ -138,6 +142,11 @@ Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` a
     <th width="24%" align="left">Default</th>
   </tr></thead>
   <tbody>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--model-api-url URL</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Compatible inference service for this run. Overrides <code>MODEL_<wbr>API_<wbr>URL</code> and <code>MODEL_<wbr>BASE_<wbr>URL</code>.</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Use the environment or the official local Server address</td>
+    </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--game</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Prompt filename under <code>prompts/<wbr>games/<wbr></code>, without <code>.txt</code></td>

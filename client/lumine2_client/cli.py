@@ -28,7 +28,16 @@ def parse_args(argv=None):
     parser.add_argument("--execution-data-path", type=Path)
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
+    parser.add_argument("--model-api-url", metavar="URL",
+                        help="Use a compatible model service for this run; overrides MODEL_API_URL and MODEL_BASE_URL")
     args = parser.parse_args(argv)
+    if args.model_api_url is not None:
+        from lumine2_client.model.client import normalize_endpoint
+
+        try:
+            args.model_api_url = normalize_endpoint(args.model_api_url)
+        except ValueError as exc:
+            parser.error(f"--model-api-url: {exc}")
     if args.process_name is not None:
         args.process_name = args.process_name.strip()
         if not args.process_name:
@@ -124,7 +133,7 @@ def run_evaluation(run_loop, argv=None):
     print(f"Execution log: {save_path.resolve()}", flush=True)
     print("Press Ctrl+F12 to stop at any time (Ctrl+C also works).", flush=True)
     try:
-        with StopController() as stop, make_model_client() as client:
+        with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client:
             server_config = stop.call(client.check_server_config, log_path=save_path)
             prompt = load_prompt(args.game, client.mode)
             system_prompt = build_system_prompt(

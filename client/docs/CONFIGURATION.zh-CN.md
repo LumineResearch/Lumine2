@@ -20,7 +20,11 @@
 
 </details>
 
-评测端通过环境变量连接服务。`client/` 目录和当前工作目录的 `.env` 会自动加载，已有环境变量优先：
+使用 `--model-api-url URL` 可以为本次运行选择兼容的推理服务。客户端依次检查命令行参数、`MODEL_API_URL` 和 `MODEL_BASE_URL`，最后使用 `http://localhost:8000`。客户端会加载 `client/` 目录和当前工作目录的 `.env`，已有环境变量优先于 `.env`。
+
+三种配置都接受服务根地址、`/v1` 根地址，以及完整的 `/v1/chat/completions` 或 `/chat/completions` 地址。客户端保留反向代理的路径前缀。例如，`https://example.org/lumine/v1/chat/completions` 对应 `https://example.org/lumine/health` 和 `https://example.org/lumine/reset`。旧格式 `https://example.org/lumine/chat/completions` 使用相同的健康检查和重置地址。
+
+设置 `MODEL_API_KEY` 后，客户端为健康检查、重置和推理请求都携带 Bearer 凭据。请填写最终地址，客户端将重定向视为错误。若向非回环 HTTP 地址配置令牌，客户端会发出提示。使用 HTTPS 可以保护传输中的凭据。
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <thead><tr>
@@ -36,7 +40,7 @@
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>MODEL_<wbr>API_<wbr>URL</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">完整的 <code>/<wbr>v1/<wbr>chat/<wbr>completions</code> 地址（设置后优先于 <code>MODEL_<wbr>BASE_<wbr>URL</code>）</td>
+      <td valign="top" style="overflow-wrap: anywhere;">服务根地址或完整推理地址，优先于 <code>MODEL_<wbr>BASE_<wbr>URL</code>。</td>
       <td valign="top" style="overflow-wrap: anywhere;">无</td>
     </tr>
     <tr>
@@ -62,7 +66,7 @@
   </tbody>
 </table>
 
-采样参数（temperature、top-p）由服务端配置，客户端不发送。服务需要提供 `/health`、`/reset` 和 `/v1/chat/completions`，并在 `/health` 中返回上下文与思考配置。
+采样参数（temperature、top-p）由服务端配置。服务需要提供所选推理地址及对应的 `/health`、`/reset`，并在 `/health` 中返回上下文与思考配置。[Lumine API](../../server/docs/API.zh-CN.md)
 
 <a id="games"></a>
 
@@ -138,6 +142,11 @@
     <th width="24%" align="left">默认值</th>
   </tr></thead>
   <tbody>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--model-api-url URL</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">本次运行的兼容推理服务，优先于 <code>MODEL_<wbr>API_<wbr>URL</code> 和 <code>MODEL_<wbr>BASE_<wbr>URL</code>。</td>
+      <td valign="top" style="overflow-wrap: anywhere;">读取环境变量或使用官方本机服务地址</td>
+    </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--game</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">游戏名，即 <code>prompts/<wbr>games/<wbr></code> 下的文件名（不含 <code>.txt</code>）</td>

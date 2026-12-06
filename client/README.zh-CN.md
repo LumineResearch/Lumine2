@@ -64,6 +64,16 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 
 客户端连接 `MODEL_API_URL` 指定的已启动服务，并加载《赛博朋克 2077》的 system prompt。在倒计时内切到游戏窗口；按 **Ctrl+F12** 或 **Ctrl+C** 停止。任务与进程名可在 [config.json](config.json) 中设置，或使用 `--game`、`--instruction` 和 `--process-name` 参数。
 
+### 可选的推理服务地址
+
+标准流程启动并连接官方 SASH Server。若要在本次运行中连接其他兼容服务，可用 `--model-api-url` 指定服务根地址、`/v1` 根地址，或完整的 `/v1/chat/completions`、`/chat/completions` 地址。以下命令连接已在本机 8765 端口启动的兼容服务。
+
+```powershell
+python run.py --game cyberpunk_2077_en --model-api-url http://127.0.0.1:8765
+```
+
+该参数在本次运行中优先于 `MODEL_API_URL` 和 `MODEL_BASE_URL`。服务需要提供 Lumine 动作以及 `/health` 和 `/reset`。即时模式发送 `action_only`，思考模式还要求返回 `reasoning_context.history`。采样和上下文策略由服务端控制。请填写最终服务地址，客户端将重定向视为错误。[Lumine API](../server/docs/API.zh-CN.md) · [连接设置](docs/CONFIGURATION.zh-CN.md#connection)
+
 分机部署时，将示例中的 `MODEL_API_URL` 替换为 `http://<服务器地址>:<端口>/v1/chat/completions`，端口须与 Server 一致。完整流程与日志说明见[安装指南](docs/INSTALL.zh-CN.md)，连接参数见[配置附录](docs/CONFIGURATION.zh-CN.md#connection)。
 
 ## 2. 按需查阅
@@ -116,4 +126,4 @@ client/
 
 ## 4. 许可证
 
-本项目的代码与文档采用 [Apache License 2.0](LICENSE)。第三方依赖保留各自许可证及版权声明。
+本项目的代码与文档采用 [Apache License 2.0](../LICENSE)。第三方依赖保留各自许可证及版权声明。
