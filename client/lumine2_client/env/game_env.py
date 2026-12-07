@@ -232,8 +232,9 @@ class GeneralGameEnv(gym.Env):
             capture_failed=self._capture_failed, capture_closed=self.capture_closed.set,
             stop_event=self.stop_event)
 
-    def _store_frame(self, frame):
-        captured_monotonic, captured_at_unix = time.monotonic(), time.time()
+    def _store_frame(self, frame, *, captured_monotonic=None):
+        captured_monotonic = time.monotonic() if captured_monotonic is None else captured_monotonic
+        captured_at_unix = time.time()
         snapshot = frame.copy()
         with self.frame_lock:
             self.frame_buffer = snapshot
@@ -275,7 +276,10 @@ class GeneralGameEnv(gym.Env):
                     if check_age and age > self.max_frame_age_seconds:
                         stale_age = age
                     else:
-                        return self._crop_frame_to_window(self.frame_buffer.copy()), {
+                        # self.frame_buffer is replaced atomically with a new snapshot in
+                        # _store_frame and never mutated in place; pass it directly without
+                        # a redundant full-resolution copy before optional window cropping.
+                        return self._crop_frame_to_window(self.frame_buffer), {
                             "observation_captured_at_unix": self.frame_captured_at_unix,
                             "observation_frame_id": self.frame_num,
                             "observation_age_ms": age * 1000,

@@ -1,9 +1,13 @@
 """Windows desktop backend: capture, window focus and key state."""
 
 import ctypes
+import time
 
 # Windows Graphics Capture needs no consent step, so it starts after the countdown.
 CAPTURE_BEFORE_COUNTDOWN = False
+# Cap background WGC copies at ~125 Hz (frame age <= 8 ms) to avoid redundant full-frame work
+# on 240-360 Hz displays.
+MIN_CAPTURE_INTERVAL = 0.008
 
 
 def open_input():
@@ -18,17 +22,29 @@ def close_display():
     """Win32 window calls hold no connection."""
 
 
-def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed, stop_event=None):
+def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed,
+                  stop_event=None, min_capture_interval=MIN_CAPTURE_INTERVAL):
     from windows_capture import WindowsCapture, Frame, InternalCaptureControl
     try:
         capture = WindowsCapture(cursor_capture=True, draw_border=False, monitor_index=monitor_index)
     except Exception:
         capture = WindowsCapture(cursor_capture=True, monitor_index=monitor_index)
 
+    last_capture_monotonic = None
+
     @capture.event
     def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
+        nonlocal last_capture_monotonic
         try:
-            store_frame(frame.convert_to_bgr().frame_buffer)
+            now = time.monotonic()
+            if (min_capture_interval > 0.0
+                    and last_capture_monotonic is not None
+                    and (now - last_capture_monotonic) < min_capture_interval):
+                return
+            last_capture_monotonic = now
+            # Keep raw BGRA with a single contiguous memcpy instead of full-resolution
+            # BGRA->BGR conversion + double copy; alpha is stripped after 720p downscale.
+            store_frame(frame.frame_buffer)
         except Exception as exc:
             capture_failed(exc)
 
