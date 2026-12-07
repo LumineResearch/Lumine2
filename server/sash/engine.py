@@ -267,7 +267,7 @@ _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
 
 
 def _rowwise_fp8_supported() -> bool:
-    """cuBLASLt's row-wise FP8 recipe needs Hopper or newer; Ada (SM89) reports otherwise."""
+    """Probe whether cuBLASLt/CUTLASS row-wise BF16 FP8 _scaled_mm is supported."""
     if not _SUPPORTS_FP8_MM:
         return False
     try:
@@ -277,6 +277,7 @@ def _rowwise_fp8_supported() -> bool:
             scale_a=torch.ones(4, 1, device=DEVICE),
             scale_b=torch.ones(1, 16, device=DEVICE),
             out_dtype=DTYPE,
+            use_fast_accum=(_USE_FAST_ACCUM or _ARCH_PROFILE.is_sm89),
         )
         return True
     except RuntimeError:
@@ -284,6 +285,9 @@ def _rowwise_fp8_supported() -> bool:
 
 
 _ROWWISE_FP8 = _rowwise_fp8_supported() if torch.cuda.is_available() else False
+_SM89_ROWWISE_FAST_ACCUM = (
+    _ROWWISE_FP8 and _ARCH_PROFILE.is_sm89 and (not _USE_SM89_FP16_ACCUM)
+)
 
 
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
@@ -291,6 +295,11 @@ def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
         return False
     if not _ROWWISE_FP8:
         return True
+    # On Ada (SM89), PyTorch's native rowwise BF16 _scaled_mm with use_fast_accum=True
+    # dispatches CUTLASS 2.x (fused scale epilogue, half gateup HBM traffic, higher
+    # Golden Fidelity, and zero Triton-version sensitivity).
+    if _SM89_ROWWISE_FAST_ACCUM:
+        return False
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
@@ -326,7 +335,10 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
             return raw, scale_a, scale_s
         return fp8_epilogue_scale(raw, scale_a, scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
     if _SUPPORTS_FP8_MM:
-        return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+        return torch._scaled_mm(
+            x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
+            out_dtype=DTYPE, use_fast_accum=(_USE_FAST_ACCUM or _SM89_ROWWISE_FAST_ACCUM),
+        ).reshape(*shape[:-1], N)
     x_bf16 = x2d.to(DTYPE) * scale_a.to(DTYPE)
     if M <= 4:
         return fp8w_bf16a_gemm(x_bf16, w_fp8, scale_s).reshape(*shape[:-1], N)

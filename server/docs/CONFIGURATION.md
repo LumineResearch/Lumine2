@@ -569,7 +569,7 @@ KV cache precision, attention backends and architecture-specific kernel switches
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM89_<wbr>FP16_<wbr>ACCUM</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Ada SM89 (opt-in): staged FP8-&gt;FP16-accumulate Triton GEMM (m16n8k32.f16 -&gt; FP32 every K=64) for prefill and ViT. Set 1 on consumer GeForce RTX 40-series for ~1.6-2x faster prefill. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Ada SM89 (opt-in): staged FP8-&gt;FP16-accumulate Triton GEMM (m16n8k32.f16 -&gt; FP32 every K=64) for prefill and ViT. Recommended only on consumer GeForce RTX 40-series with Triton 3.7.x (~1.4-1.7x faster prefill GEMMs); leave 0 on L4 or Triton 3.8+ to use the default native CUTLASS rowwise BF16 fast-accum path. <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">GDN_<wbr>PREFILL_<wbr>GVA</code></td>

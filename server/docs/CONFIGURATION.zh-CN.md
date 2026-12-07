@@ -569,7 +569,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM89_<wbr>FP16_<wbr>ACCUM</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 Ada SM89 上按需启用分段 FP8→FP16 累加 Triton GEMM（每 K=64 提升至 FP32），用于预填充与 ViT；在消费级 GeForce RTX 40 系上设为 1 可获得约 1.6–2× 预填充加速（默认关闭）。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 Ada SM89 上按需启用分段 FP8→FP16 累加 Triton GEMM（每 K=64 提升至 FP32），用于预填充与 ViT。仅建议在消费级 GeForce RTX 40 系配合 Triton 3.7.x 时设为 1（预填充 GEMM 提速约 1.4–1.7×）；在 L4 或 Triton 3.8+ 下请保持默认 0，使用原生 CUTLASS rowwise BF16 fast-accum 路径。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">GDN_<wbr>PREFILL_<wbr>GVA</code></td>

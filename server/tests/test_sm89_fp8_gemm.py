@@ -91,6 +91,32 @@ class TestSM89FP8GemmGPU(unittest.TestCase):
         ).item()
         self.assertGreater(cos_sc, 0.995)
 
+    def test_native_sm89_rowwise_bf16_fast_accum_accuracy(self):
+        torch.manual_seed(2)
+        dev = torch.device("cuda")
+        M, N, K = 137, 4096, 12288
+        x = torch.randn(M, K, dtype=torch.bfloat16, device=dev) * 0.5
+        x[:, :16] *= 15.0
+        w = torch.randn(N, K, dtype=torch.bfloat16, device=dev) * (K ** -0.5)
+        ref = x.float() @ w.float().t()
+
+        amax_w = w.abs().max().clamp(min=1e-12)
+        w_fp8 = (w.float() * (448.0 / amax_w)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+        sb_col = (amax_w / 448.0).to(torch.float32).view(1, 1).expand(1, N).contiguous()
+        amax_x = x.abs().max(dim=-1, keepdim=True).values.clamp(min=1e-12)
+        x_fp8 = (x.float() * (448.0 / amax_x)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+        sa_row = (amax_x / 448.0).to(torch.float32)
+
+        out = torch._scaled_mm(
+            x_fp8, w_fp8.t(), scale_a=sa_row, scale_b=sb_col,
+            out_dtype=torch.bfloat16, use_fast_accum=True,
+        )
+        self.assertEqual(out.shape, (M, N))
+        self.assertEqual(out.dtype, torch.bfloat16)
+        self.assertTrue(torch.isfinite(out).all())
+        cos = torch.nn.functional.cosine_similarity(ref.flatten(), out.float().flatten(), dim=0).item()
+        self.assertGreater(cos, 0.998)
+
     def test_emits_f16_mma_and_zero_post_warmup_jit(self):
         torch.manual_seed(1)
         dev = torch.device("cuda")
