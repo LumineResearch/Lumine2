@@ -103,7 +103,7 @@ class ActionTimer:
 
 class GeneralGameEnv(gym.Env):
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None, crop_to_window=True):
+                 *, stop_event=None, process_name=None, crop_to_window=True, capture_window=False):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
@@ -134,8 +134,13 @@ class GeneralGameEnv(gym.Env):
         self.game_hwnd = None
         self.game_pid = None
         self.process_name = process_name
+        self.capture_window = capture_window
         try:
             desktop.open_input()
+            if capture_window:
+                if not process_name or not crop_to_window:
+                    raise ValueError("--capture-window requires a game process and window cropping")
+                self._attach_game()
             self._init_capture()
         except BaseException:
             self.close()
@@ -184,7 +189,46 @@ class GeneralGameEnv(gym.Env):
             pass
         return (0, 0, 0, 0)
 
+    @staticmethod
+    def _get_extended_frame_bounds(hwnd):
+        bounds = wintypes.RECT()
+        get_bounds = ctypes.windll.dwmapi.DwmGetWindowAttribute
+        get_bounds.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        get_bounds.restype = ctypes.c_long
+        if get_bounds(hwnd, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
+            return None
+        return bounds.left, bounds.top, bounds.right, bounds.bottom
+
+    def _crop_captured_window(self, frame):
+        import win32gui
+
+        hwnd = self.game_hwnd
+        if not win32gui.IsWindow(hwnd):
+            raise RuntimeError("The selected game window has closed")
+        if win32gui.IsIconic(hwnd):
+            return None
+        _, _, width, height = win32gui.GetClientRect(hwnd)
+        left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+        frame_height, frame_width = frame.shape[:2]
+        # WGC normally excludes the invisible resize border. Match the actual
+        # buffer to DWM bounds, with GetWindowRect for non-DWM windows.
+        for bounds in (self._get_extended_frame_bounds(hwnd), win32gui.GetWindowRect(hwnd)):
+            if bounds is None:
+                continue
+            x, y, right, bottom = bounds
+            if (right - x, bottom - y) != (frame_width, frame_height):
+                continue
+            x1, y1 = left - x, top - y
+            x2, y2 = x1 + width, y1 + height
+            if width > 0 and height > 0 and 0 <= x1 < x2 <= frame_width and 0 <= y1 < y2 <= frame_height:
+                return frame[y1:y2, x1:x2]
+        # During a resize the newest pixels can precede the geometry query.
+        # Wait for a matching frame rather than passing non-game pixels onward.
+        return None
+
     def _crop_frame_to_window(self, frame):
+        if self.capture_window:
+            return self._crop_captured_window(frame)
         if not self.crop_to_window or sys.platform != "win32":
             return frame
         try:
@@ -227,10 +271,11 @@ class GeneralGameEnv(gym.Env):
             return frame
 
     def _init_capture(self):
+        target = {"window_hwnd": self.game_hwnd} if self.capture_window else {}
         self.capture_control = desktop.start_capture(
             self.monitor_index, store_frame=self._store_frame,
             capture_failed=self._capture_failed, capture_closed=self.capture_closed.set,
-            stop_event=self.stop_event)
+            stop_event=self.stop_event, **target)
 
     def _store_frame(self, frame):
         captured_monotonic, captured_at_unix = time.monotonic(), time.time()
@@ -262,6 +307,7 @@ class GeneralGameEnv(gym.Env):
             if self.capture_closed.is_set():
                 raise RuntimeError("Screen capture closed")
             stale_age = None
+            geometry_changed = False
             with self.frame_lock:
                 if (self.frame_buffer is not None and
                         (after_frame_id is None or self.frame_num > after_frame_id) and
@@ -275,17 +321,22 @@ class GeneralGameEnv(gym.Env):
                     if check_age and age > self.max_frame_age_seconds:
                         stale_age = age
                     else:
-                        return self._crop_frame_to_window(self.frame_buffer.copy()), {
-                            "observation_captured_at_unix": self.frame_captured_at_unix,
-                            "observation_frame_id": self.frame_num,
-                            "observation_age_ms": age * 1000,
-                        }
-            if stale_age is not None and not stale_reported:
+                        cropped = self._crop_frame_to_window(self.frame_buffer.copy())
+                        if cropped is not None:
+                            return cropped, {
+                                "observation_captured_at_unix": self.frame_captured_at_unix,
+                                "observation_frame_id": self.frame_num,
+                                "observation_age_ms": age * 1000,
+                            }
+                        geometry_changed = True
+                        after_frame_id = self.frame_num
+            if (stale_age is not None or geometry_changed) and not stale_reported:
                 stale_reported = True
                 if on_stale is not None:
                     on_stale()
-                print(f"Screen capture frame is stale ({stale_age:.3f}s old); "
-                      f"waiting up to {timeout:g}s for a fresh frame", flush=True)
+                reason = ("Window capture geometry changed" if geometry_changed else
+                          f"Screen capture frame is stale ({stale_age:.3f}s old)")
+                print(f"{reason}; waiting up to {timeout:g}s for a fresh frame", flush=True)
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"No fresh screenshot received within {timeout:g} seconds")
             self._wait(0.01)
@@ -315,7 +366,8 @@ class GeneralGameEnv(gym.Env):
         self._check_stop()
         self._execute_no_op_action()
         if self.process_name:
-            self._attach_game()
+            if not self.capture_window:
+                self._attach_game()
             self.refocus_game_window()
         else:
             self.game_hwnd, self.game_pid = desktop.foreground_game_window()

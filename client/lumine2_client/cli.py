@@ -30,6 +30,8 @@ def parse_args(argv=None):
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
     parser.add_argument("--frame-size", default=None,
                         help="Max model input resolution WxH (e.g. 1280x720, 960x540, 864x480, 640x360, or auto; capped at 1920x1080; overrides LUMINE_FRAME_SIZE, default: 1280x720)")
+    parser.add_argument("--capture-window", action="store_true",
+                        help="Capture the named game's client area directly with Windows Graphics Capture")
     parser.add_argument("--no-crop-window", action="store_true",
                         help="Capture the full monitor instead of cropping to the focused game window")
     parser.add_argument("--user-mouse-pause-ms", type=float, default=0.0,
@@ -40,6 +42,8 @@ def parse_args(argv=None):
     parser.add_argument("--model-api-url", metavar="URL",
                         help="Use a compatible model service for this run; overrides MODEL_API_URL and MODEL_BASE_URL")
     args = parser.parse_args(argv)
+    if args.capture_window and args.no_crop_window:
+        parser.error("--capture-window cannot be combined with --no-crop-window")
     if args.model_api_url is not None:
         from lumine2_client.model.client import normalize_endpoint
 
@@ -138,6 +142,8 @@ def run_evaluation(run_loop, argv=None):
     games = list_games()
     select_game(args, games)
     apply_config(args, games)
+    if args.capture_window and not args.process_name:
+        raise ValueError("--capture-window requires --process-name or a configured game process")
     print(f"Instruction: {args.instruction}", flush=True)
     print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
     from lumine2_client.env.game_env import CAPTURE_BEFORE_COUNTDOWN, GeneralGameEnv
@@ -147,7 +153,9 @@ def run_evaluation(run_loop, argv=None):
     size_label = f"{resolved_size[0]}x{resolved_size[1]}" if resolved_size else "auto (capped at 1920x1080)"
     # Window cropping is implemented for Windows only; Linux captures the monitor.
     crop_to_window = not args.no_crop_window and sys.platform == "win32"
-    print(f"Capture: {'game window crop' if crop_to_window else 'full monitor'} -> model input {size_label}", flush=True)
+    capture_label = "game window (HWND)" if args.capture_window else (
+        "game window crop" if crop_to_window else "full monitor")
+    print(f"Capture: {capture_label} -> model input {size_label}", flush=True)
     save_path = args.execution_data_path or Path(
         f"execution_data/general_game_async_{datetime.now():%Y%m%d_%H%M%S_%f}.jsonl"
     )
@@ -168,7 +176,8 @@ def run_evaluation(run_loop, argv=None):
                 return GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
                                       monitor_index=args.monitor_index, stop_event=stop.event,
                                       process_name=args.process_name,
-                                      crop_to_window=crop_to_window)
+                                      crop_to_window=crop_to_window,
+                                      capture_window=args.capture_window)
 
             # Linux asks for screen-sharing consent, which must not eat into the
             # countdown or cover the game; Windows starts capture afterwards.

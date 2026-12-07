@@ -147,6 +147,12 @@ An extension can hold a movement key only when it is still down and present in b
 
 For comparisons across modes, use `action_slices_finished_monotonic` or `action_slices_duration_ms` for the six model slices. `action_overrun_ms` uses the slice duration. `action_finished_monotonic` marks worker return after any handoff. Adaptive logs record the held duration and reason under `action_continuity`.
 
+### Direct game-window capture
+
+Use `--capture-window` with a configured `process_name` or `--process-name Game.exe` to bind Windows Graphics Capture to that window. The client crops the captured window to its client area, including after a resize. This keeps overlapping desktop windows out of the model input and removes dependence on the selected monitor. `--frame-size` still controls the model input size.
+
+The game must remain open, unminimized and focused for input. Focus loss releases held inputs and allows ten seconds to return. Capture failure or a closed window stops the run. RDP disconnect/reconnect recovery requires a separate test on the target session. `--capture-window` and `--no-crop-window` are mutually exclusive.
+
 <a id="command-line"></a>
 
 ## C. Command-Line Arguments

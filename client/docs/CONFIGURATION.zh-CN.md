@@ -147,6 +147,12 @@
 
 比较不同模式时，用 `action_slices_finished_monotonic` 或 `action_slices_duration_ms` 统计模型六片动作的执行时间。`action_overrun_ms` 也按六片动作计算。`action_finished_monotonic` 标记包含交接在内的工作线程返回时间。自适应续接时长和结束原因记录在 `action_continuity` 中。
 
+### 直接捕获游戏窗口
+
+指定 `--capture-window`，并通过配置中的 `process_name` 或 `--process-name Game.exe` 选择游戏进程，即可将 Windows Graphics Capture 绑定到该窗口。客户端按客户区裁剪窗口画面，并处理窗口尺寸变化。覆盖游戏的其他桌面窗口不会进入模型输入，捕获也无需依赖显示器编号。`--frame-size` 继续控制模型输入尺寸。
+
+发送输入时，游戏需要保持打开、非最小化且获得焦点。失焦后客户端释放按键，并等待十秒恢复焦点。捕获失败或窗口关闭会停止运行。RDP 断线重连后的恢复需要在目标会话中另外验证。`--capture-window` 与 `--no-crop-window` 互斥。
+
 <a id="command-line"></a>
 
 ## C. 命令行参数
