@@ -288,6 +288,53 @@ class BenchHelperTests(unittest.TestCase):
         self.assertGreater(ref["vit_l2_norm"], 0)
         self.assertGreater(ref["vocab_size"], 0)
 
+    def test_pinned_embed_weight_audit_and_fingerprint(self):
+        import torch
+        from types import SimpleNamespace
+
+        class PinnedBF16Embedding:
+            def __init__(self, t, dev_ptr):
+                self.weight_host = t
+                self.dev_ptr = dev_ptr
+
+        w_raw = torch.linspace(-1.0, 1.0, 1024, dtype=torch.bfloat16).reshape(32, 32)
+        fp_direct = bench._compute_weight_fingerprint(SimpleNamespace(embed=w_raw))
+        pinned = PinnedBF16Embedding(w_raw, dev_ptr=0x12345678)
+        w_obj = SimpleNamespace(embed=pinned)
+        self.assertEqual(bench.audit_weight_devices(w_obj), [])
+        self.assertEqual(bench._compute_weight_fingerprint(w_obj), fp_direct)
+
+        # Unmapped pinned container (dev_ptr=None) must still flag CPU tensor
+        broken = PinnedBF16Embedding(w_raw, dev_ptr=None)
+        self.assertEqual(len(bench.audit_weight_devices(SimpleNamespace(embed=broken))), 1)
+
+    def test_inspect_kernel_dispatch_recognizes_sm89_rowwise_and_ampere(self):
+        from types import SimpleNamespace
+
+        arch89 = SimpleNamespace(capability=(8, 9), is_sm90=False, vit_fp8_opt=False, fused_fp8_decode=False)
+        kv_b = SimpleNamespace(kind="paged_fp8", uses_sm120_prefill=False, uses_triton_fp8_prefill=True, nsplit=32)
+        dummy_fn = SimpleNamespace(__module__="sash.kernels.attention_portable")
+        ex = SimpleNamespace(
+            arch=arch89, kv_backend=kv_b, w=SimpleNamespace(vit=None, use_ampere_quant=False),
+            graph=object(), mtp_graph=object(), _use_unified_step_graph=False, tp_size=1, action_grammar=None,
+        )
+        eng = SimpleNamespace(
+            ATTENTION_BACKEND="portable", flash_attn_func=dummy_fn, flash_attn_with_kvcache=dummy_fn,
+            causal_conv1d_fn=dummy_fn, _ROWWISE_FP8=True, _USE_FAST_ACCUM=False,
+            _SM89_ROWWISE_FAST_ACCUM=True, _USE_SM89_FP16_ACCUM=False, _SUPPORTS_FP8_MM=True,
+            _use_tens_f32_fp8=lambda m, k, n: False,
+        )
+        d = bench.inspect_kernel_dispatch(ex, eng)
+        self.assertIn("sm89_rowwise_bf16", d["fp8_gemm_path"])
+        self.assertNotIn("unfused_dequant", d["fp8_gemm_path"])
+
+        ex_amp = SimpleNamespace(
+            arch=arch89, kv_backend=kv_b, w=SimpleNamespace(vit=None, use_ampere_quant=True),
+            graph=object(), mtp_graph=object(), _use_unified_step_graph=False, tp_size=1, action_grammar=None,
+        )
+        d_amp = bench.inspect_kernel_dispatch(ex_amp, eng)
+        self.assertIn("ampere_quant", d_amp["fp8_gemm_path"])
+
 
 if __name__ == "__main__":
     unittest.main()

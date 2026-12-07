@@ -594,15 +594,23 @@ def inspect_kernel_dispatch(ex, engine_mod) -> dict[str, Any]:
 
     mtp_decode_attn = f"{attn_backend} ({engine_mod.flash_attn_with_kvcache.__module__})"
 
-    # FP8 GEMM path audit (including SM89 scalar FP8 check).
+    # FP8 / quantized GEMM path audit (including SM89 native rowwise, opt-in f16-accum, and scalar FP8).
     rowwise = bool(getattr(engine_mod, "_ROWWISE_FP8", False))
     fast_accum = bool(getattr(engine_mod, "_USE_FAST_ACCUM", False))
     fused_fp8_dec = bool(arch.fused_fp8_decode)
-    if arch.capability == (8, 9):
-        if engine_mod._use_tens_f32_fp8(128, 4096, 4096):
+    if getattr(ex.w, "use_ampere_quant", False):
+        fp8_gemm = "ampere_quant (W8A8 prefill / INT8 or W4A16 decode)"
+    elif arch.capability == (8, 9):
+        if getattr(engine_mod, "_USE_SM89_FP16_ACCUM", False):
+            fp8_gemm = "sm89_fp16_accum (staged Triton m16n8k32.f16) / decode: fp8w_bf16a_triton"
+        elif getattr(engine_mod, "_SM89_ROWWISE_FAST_ACCUM", False):
+            fp8_gemm = "sm89_rowwise_bf16 (_scaled_mm CUTLASS fast_accum) / decode: fp8w_bf16a_triton"
+        elif engine_mod._use_tens_f32_fp8(128, 4096, 4096):
             fp8_gemm = "sm89_scalar_fp8 (_scaled_mm f32 + fused epilogue) / decode: fp8w_bf16a_triton"
+        elif getattr(engine_mod, "_SUPPORTS_FP8_MM", False):
+            fp8_gemm = f"scaled_mm (rowwise={rowwise}, fast_accum={fast_accum}) / decode: fp8w_bf16a_triton"
         else:
-            fp8_gemm = "unfused_dequant (SM89 scalar FP8 path NOT active!)"
+            fp8_gemm = "unfused_dequant (SM89 FP8 MMA path NOT active!)"
     elif fused_fp8_dec:
         fp8_gemm = f"scaled_mm (rowwise={rowwise}, fast_accum={fast_accum}) / decode: fp8a_fp8w_fused"
     else:
@@ -673,6 +681,13 @@ def audit_weight_devices(weights_obj) -> list[str]:
             return
         if hasattr(obj, "__dict__"):
             seen.add(oid)
+            # Intentional zero-copy pinned host embedding table (PINNED_EMBED_OFFLOAD=1)
+            # is not a silent CPU spill when mapped via cudaHostGetDevicePointer.
+            if (
+                type(obj).__name__ == "PinnedBF16Embedding"
+                and getattr(obj, "dev_ptr", None) is not None
+            ):
+                return
             for k, v in vars(obj).items():
                 if k.startswith("_cuda_graph"):
                     continue
@@ -710,7 +725,12 @@ def _preprocess_frame_exact(raw: bytes, processor, device, dtype):
         min_pixels=ip.size["shortest_edge"],
         max_pixels=ip.size["longest_edge"],
     )
-    t = ip.resize(image=t, size=SizeDict(height=rh, width=rw), resample=ip.resample)
+    try:
+        t = ip.resize(image=t, size=SizeDict(height=rh, width=rw), resample=ip.resample)
+    except TypeError:
+        import torchvision.transforms.functional as _tvf
+
+        t = _tvf.resize(t, [rh, rw], interpolation=_tvf.InterpolationMode.BICUBIC, antialias=True)
     t = t.to(device, non_blocking=True)
     t = ip.rescale_and_normalize(
         t, ip.do_rescale, ip.rescale_factor,
@@ -854,8 +874,11 @@ def _vocab_probe_indices(vocab_size: int, exclude: set[int], count: int = 32) ->
 
 def _compute_weight_fingerprint(weights_obj) -> str | None:
     """Compute a lightweight deterministic checkpoint fingerprint from embed weights."""
+    import torch
+
     embed = getattr(weights_obj, "embed", None)
-    if embed is None:
+    embed = getattr(embed, "weight_host", embed)
+    if not isinstance(embed, torch.Tensor):
         return None
     flat = embed.detach().reshape(-1)
     n = int(flat.numel())
