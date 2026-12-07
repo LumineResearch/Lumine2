@@ -1,0 +1,17 @@
+services:
+  server:
+    shm_size: 256m
+    environment:
+      TP_SIZE: "2"
+      TP2_TRANSPORT: ${LUMINE_TP2_TRANSPORT:-auto}
+      TP2_ALLOW_ANY_PAIR: ${LUMINE_TP2_ALLOW_ANY_PAIR:-0}
+    deploy:
+      resources:
+        reservations:
+          # Compose 2.24.4+ replaces the single-GPU reservation from compose.yaml.
+          devices: !override
+            - driver: nvidia
+              device_ids:
+                - ${LUMINE_GPU:?Set LUMINE_GPU to the first NVIDIA GPU UUID}
+                - ${LUMINE_GPU_2:?Set LUMINE_GPU_2 to the second NVIDIA GPU UUID}
+              capabilities: [gpu]

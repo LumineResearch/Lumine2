@@ -1,0 +1,11 @@
+services:
+  server:
+    environment:
+      MODEL_PATH: /models/Lumine2
+    volumes:
+      - type: bind
+        source: ${LUMINE_MODEL_DIR:?Set LUMINE_MODEL_DIR to the checkpoint directory}
+        target: /models/Lumine2
+        read_only: true
+        bind:
+          create_host_path: false
