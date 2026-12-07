@@ -102,6 +102,40 @@ class ModelChecks(unittest.TestCase):
         with self.assertRaisesRegex(preflight.DeployError, "missing or empty"):
             preflight.check_model_dir(self.path)
 
+    def test_reject_shard_link_outside_checkpoint(self) -> None:
+        (self.path / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"layer": "model-00001.safetensors"}}),
+            encoding="utf-8",
+        )
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as outside:
+            shard = Path(outside) / "blob"
+            shard.write_bytes(b"model")
+            self.symlink("model-00001.safetensors", Path("..") / shard.parent.name / shard.name)
+            with self.assertRaisesRegex(preflight.DeployError, "inside the checkpoint mount.*--model-repo"):
+                preflight.check_model_dir(self.path)
+
+    def test_reject_absolute_link_in_checkpoint(self) -> None:
+        blob = self.path / "blob"
+        blob.write_bytes(b"model")
+        self.symlink("model.safetensors", blob)
+        with self.assertRaisesRegex(preflight.DeployError, "inside the checkpoint mount"):
+            preflight.check_model_dir(self.path)
+
+    def test_accept_relative_link_chain_inside_checkpoint(self) -> None:
+        (self.path / "weights").mkdir()
+        (self.path / "blob").write_bytes(b"model")
+        self.symlink("weights/alias", Path("..") / "blob")
+        self.symlink("model.safetensors", Path("weights") / "alias")
+        preflight.check_model_dir(self.path)
+
+    def symlink(self, name: str, target: Path) -> None:
+        try:
+            (self.path / name).symlink_to(target)
+        except OSError as error:
+            if getattr(error, "winerror", None) in {5, 1314}:
+                self.skipTest("Creating symlinks requires Windows Developer Mode or administrator privileges")
+            raise
+
 
 if __name__ == "__main__":
     unittest.main()

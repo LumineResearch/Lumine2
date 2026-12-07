@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import subprocess
+from collections import deque
 from pathlib import Path
 
 
@@ -127,9 +128,13 @@ def select_gpus(gpus: list[dict], requested: list[str]) -> list[dict]:
 
 def check_model_dir(path: Path) -> None:
     """Check that the local checkpoint has the files the SASH loader needs."""
-    path = Path(path)
+    path = Path(path).resolve()
     if not path.is_dir():
         raise DeployError(f"Model directory does not exist: {path}")
+
+    for entry in path.iterdir():
+        if entry.is_symlink():
+            _check_model_link(path, entry)
 
     for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
         file = path / name
@@ -170,6 +175,42 @@ def check_model_dir(path: Path) -> None:
                 raise DeployError(f"Model shard is missing or empty: {shard}")
     elif not any(_nonempty_file(file) for file in path.glob("*.safetensors")):
         raise DeployError(f"No safetensors checkpoint found in {path}")
+
+
+def _check_model_link(root: Path, link: Path) -> None:
+    """Follow a checkpoint link without leaving the mounted directory."""
+    current = root
+    pending = deque([link.name])
+    followed = 0
+    while pending:
+        part = pending.popleft()
+        if part == "..":
+            if current == root:
+                break
+            current = current.parent
+            continue
+        entry = current / part
+        if not entry.is_symlink():
+            current = entry
+            continue
+
+        try:
+            target = entry.readlink()
+        except OSError as error:
+            raise DeployError(f"Cannot read model link {entry}: {error}") from error
+        followed += 1
+        # Absolute paths use the host root. Linux follows at most 40 links.
+        if target.anchor or followed > 40:
+            break
+        pending.extendleft(reversed(target.parts))
+    else:
+        if link.exists():
+            return
+
+    raise DeployError(
+        f"Model link cannot be resolved inside the checkpoint mount: {link}. "
+        "Use a self-contained checkpoint directory or download the model with --model-repo."
+    )
 
 
 def _nonempty_file(path: Path) -> bool:

@@ -292,6 +292,8 @@ def start(project: Project, new: Deployment, old: Deployment | None, source: Pat
                 project.compose(old, *flags)
                 if health(old.port).get("tp_size") != len(old.gpus):
                     raise DeployError("Restored SASH server reported an unexpected GPU count")
+            elif old is None:
+                project.compose(new, "down")
             elif not running:
                 project.compose(new, "stop")
         except DeployError as rollback:

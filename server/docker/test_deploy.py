@@ -52,6 +52,31 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(project.compose.call_args.args[1], "up")
         project.save.assert_not_called()
 
+    def test_failed_initial_start_removes_container_and_allows_retry(self):
+        project = Mock()
+        container = {"present": False}
+
+        def compose(_deployment, command, *args):
+            if command == "up":
+                container["present"] = True
+            elif command == "down":
+                container["present"] = False
+
+        project.compose.side_effect = compose
+        project.containers.side_effect = lambda **_kwargs: "container-id" if container["present"] else ""
+        with patch("deploy.require_free_port"):
+            with patch("deploy.health", side_effect=[DeployError("startup failed"), {"tp_size": 2}]):
+                with self.assertRaisesRegex(DeployError, "startup failed"):
+                    start(project, self.candidate, None, Path("."))
+                self.assertFalse(container["present"])
+                project.save.assert_not_called()
+                start(project, self.candidate, None, Path("."))
+
+        down_calls = [call for call in project.compose.call_args_list if call.args[1] == "down"]
+        self.assertEqual(len(down_calls), 1)
+        self.assertEqual(down_calls[0].args, (self.candidate, "down"))
+        project.save.assert_called_once_with(self.candidate)
+
     def test_health_with_unknown_busy_state_does_not_switch(self):
         with patch("deploy.health", return_value={"cached_turns": 0}):
             with self.assertRaises(DeployError):
