@@ -111,6 +111,11 @@ class ArchProfile:
     tp_size: int = 1             # 1 (single GPU) or 2 (SM90 NV12 Fused P2P TP2)
     is_rocm: bool = False        # True on AMD ROCm/HIP GPUs
     supports_fp8_mm: bool = True # True iff torch._scaled_mm FP8 is supported on this GPU
+    sm89_fp16_accum: bool = False  # Opt-in on Ada SM89 via SM89_FP16_ACCUM=1
+
+    @property
+    def is_sm89(self) -> bool:
+        return (not self.is_rocm) and self.capability == (8, 9)
 
     @property
     def is_sm90(self) -> bool:
@@ -132,6 +137,7 @@ def resolve_arch_profile(
 ) -> ArchProfile:
     """Pure resolver for an explicit (capability, sm_count, env) tuple (unit-testable on CPU)."""
     cap = capability if capability is not None else (0, 0)
+    is_89 = (not is_rocm) and cap == (8, 9)
     is_90 = (not is_rocm) and cap == (9, 0)
     is_120 = (not is_rocm) and cap == (12, 0)
 
@@ -170,6 +176,7 @@ def resolve_arch_profile(
         tp_size=tp_size,
         is_rocm=is_rocm,
         supports_fp8_mm=fp8_mm,
+        sm89_fp16_accum=is_89 and config.get_bool("SM89_FP16_ACCUM", environ=env),
     )
 
 

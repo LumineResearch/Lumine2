@@ -62,6 +62,7 @@ from sash.kernels.tp2_p2p import (
     shard_vit_qkv,
     vit_fc1_slice,
 )
+from sash.kernels.sm89_fp8_gemm import SM89_F16ACC_WEIGHT_MAX, sm89_fp8_gemm
 from sash.kernels.vit_fp8 import vit_blocks_forward_fp8
 
 MODEL_PATH = config.get_str("MODEL_PATH") or ""
@@ -190,9 +191,16 @@ VIT_THETA        = 10000.0  # vision RoPE theta (same across model sizes)
 _FP8MAX = float(torch.finfo(torch.float8_e4m3fn).max)  # 448.0
 _FP8_QUANT_CHUNK_THRESHOLD = 64_000_000
 _FP8_QUANT_CHUNK_ELEMS = 32_000_000
+_ARCH_PROFILE = get_arch_profile(DEVICE)
+_USE_FAST_ACCUM = _ARCH_PROFILE.use_fast_accum
+_SUPPORTS_FP8_MM = _ARCH_PROFILE.supports_fp8_mm
+_USE_SM89_FP16_ACCUM = _ARCH_PROFILE.sm89_fp16_accum
+_W_FP8MAX = SM89_F16ACC_WEIGHT_MAX if _USE_SM89_FP16_ACCUM else _FP8MAX
 
-def fp8_quant_w(w):
+
+def fp8_quant_w(w, fp8_max: float | None = None):
     from sash.kernels.decode_dequant import require_finite_weights
+    limit = _W_FP8MAX if fp8_max is None else float(fp8_max)
     if w.ndim >= 2 and w.numel() > _FP8_QUANT_CHUNK_THRESHOLD:
         # Chunk huge weights (e.g. lm_head [248320, 4096] = 1B elems / 4 GB fp32)
         # to cap peak VRAM and avoid ROCm reduction hangs on >2 GB tensors.
@@ -205,20 +213,20 @@ def fp8_quant_w(w):
             require_finite_weights(c)
             amax = torch.maximum(amax, c.float().abs().max())
         amax = amax.clamp(min=1e-12)
-        scale_w = _FP8MAX / amax
+        scale_w = limit / amax
         w_fp8 = torch.empty(w.shape, dtype=torch.float8_e4m3fn, device=w.device)
         for i in range(0, rows, chunk):
             w_fp8[i : i + chunk] = (
                 (w[i : i + chunk].float() * scale_w)
-                .clamp(-_FP8MAX, _FP8MAX)
+                .clamp(-limit, limit)
                 .to(torch.float8_e4m3fn)
             )
         scale_s = (1.0 / scale_w).to(torch.float32).view(1, 1).expand(1, rows).contiguous()
         return w_fp8, scale_s
     require_finite_weights(w)
     amax    = w.float().abs().max().clamp(min=1e-12)
-    scale_w = _FP8MAX / amax
-    w_fp8   = (w.float() * scale_w).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+    scale_w = limit / amax
+    w_fp8   = (w.float() * scale_w).clamp(-limit, limit).to(torch.float8_e4m3fn)
     scale_s = (1.0 / scale_w).to(torch.float32).view(1, 1).expand(1, w.shape[0]).contiguous()
     return w_fp8, scale_s
 
@@ -231,18 +239,19 @@ def fp8_quant_act(x):
 def fp8_quant_w_tensor(w):
     """Per-tensor weight quant — scalar scale for tensor-wise _scaled_mm."""
     amax    = w.float().abs().max().clamp(min=1e-12)
-    w_fp8   = (w.float() * (_FP8MAX / amax)).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
-    scale_s = (amax / _FP8MAX).to(torch.float32).view(1)
+    w_fp8   = (w.float() * (_W_FP8MAX / amax)).clamp(-_W_FP8MAX, _W_FP8MAX).to(torch.float8_e4m3fn)
+    scale_s = (amax / _W_FP8MAX).to(torch.float32).view(1)
     return w_fp8, scale_s
-
-_ARCH_PROFILE = get_arch_profile(DEVICE)
-_USE_FAST_ACCUM = _ARCH_PROFILE.use_fast_accum
-_SUPPORTS_FP8_MM = _ARCH_PROFILE.supports_fp8_mm
 
 
 def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
-    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell),
-    or BF16 W8A16 matmul fallback on GPUs without hardware FP8 MMA (e.g. AMD RDNA3)."""
+    """Tensor-wise FP8 GEMM (opt-in SM89 staged FP16-accum Triton, cuBLASLt _scaled_mm,
+    or BF16 W8A16 matmul fallback on GPUs without hardware FP8 MMA)."""
+    if _USE_SM89_FP16_ACCUM and x_fp8.is_cuda and w_fp8.shape[1] % 16 == 0:
+        return sm89_fp8_gemm(
+            x_fp8, scale_a, w_fp8, scale_s,
+            sa_is_scalar=True, sb_is_scalar=True, out_dtype=DTYPE,
+        )
     shape = x_fp8.shape
     x2d   = x_fp8.reshape(-1, shape[-1])
     if _SUPPORTS_FP8_MM:
@@ -285,6 +294,11 @@ def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
+    if _USE_SM89_FP16_ACCUM and x2d.is_cuda and w_fp8.shape[1] % 16 == 0:
+        return sm89_fp8_gemm(
+            x2d, None, w_fp8, None,
+            apply_scale=False, out_dtype=torch.float32,
+        )
     return torch._scaled_mm(
         x2d, w_fp8.t(), scale_a=_UNIT_SCALE, scale_b=_UNIT_SCALE,
         out_dtype=torch.float32, use_fast_accum=_USE_FAST_ACCUM,
@@ -295,6 +309,17 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
     x2d   = x_fp8.reshape(-1, shape[-1])
     M, K  = x2d.shape
     N     = w_fp8.shape[0]
+    if _USE_SM89_FP16_ACCUM and x2d.is_cuda and K % 16 == 0 and scale_a.numel() == M and scale_s.numel() == N:
+        if raw_ok:
+            raw = sm89_fp8_gemm(
+                x2d, None, w_fp8, None,
+                apply_scale=False, out_dtype=torch.float32,
+            )
+            return raw, scale_a, scale_s
+        return sm89_fp8_gemm(
+            x2d, scale_a, w_fp8, scale_s,
+            apply_scale=True, sa_is_scalar=False, sb_is_scalar=False, out_dtype=DTYPE,
+        ).reshape(*shape[:-1], N)
     if _use_tens_f32_fp8(M, K, N) and scale_a.numel() == M and scale_s.numel() == N:
         raw = _fp8_mm_raw(x2d, w_fp8)
         if raw_ok:
@@ -569,7 +594,8 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         w.embed = t("model.language_model.embed_tokens.weight")
     w.norm   = t("model.language_model.norm.weight")
     lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
-    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
+    # lm_head only runs on the FP32-accumulate decode GEMV path; always keep full 448.0 range.
+    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE), fp8_max=_FP8MAX)
     if tp_size == 2:
         v_half = VOCAB // 2
         w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
