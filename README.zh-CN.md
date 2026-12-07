@@ -60,6 +60,8 @@
 
 ## 快速开始
 
+如需在 NVIDIA 显卡的 Linux `x86_64` 主机上，或通过 Docker Desktop 与 WSL2 在 Windows 上，以容器运行 Server，请参阅 [Docker 部署指南](server/docker/README.zh-CN.md)。游戏及 Windows Client 仍在 Windows 上运行。Docker 方案可使用本地模型目录，也可将官方 Lumine2 权重下载到持久化存储卷。
+
 以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。也可以不装 WSL2，直接在 Windows 上原生运行 Server（见[原生 Windows 方案](#native-windows-server)，尚未在各型号机器上经过充分测试）。
 
 <a id="prepare"></a>
