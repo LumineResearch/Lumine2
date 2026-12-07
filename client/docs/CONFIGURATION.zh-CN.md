@@ -168,7 +168,17 @@
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--game</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">游戏名，即 <code>prompts/<wbr>games/<wbr></code> 下的文件名（不含 <code>.txt</code>）</td>
-      <td valign="top" style="overflow-wrap: anywhere;">不传时列出所有游戏供选择</td>
+      <td valign="top" style="overflow-wrap: anywhere;">不传时列出官方游戏供选择</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--prompt PATH</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">外部自定义 Prompt 文件路径（<code>.txt</code>），与 <code>--game</code> 互斥；兼容完整 Prompt（含 <code>&lt;|action_start|&gt;</code>）与纯游戏键位片段（自动拼接内置协议头）</td>
+      <td valign="top" style="overflow-wrap: anywhere;">不设置</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--prompt-lang</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">指定协议头与模式结尾语言（<code>en</code>、<code>zh</code>、<code>cn</code>）</td>
+      <td valign="top" style="overflow-wrap: anywhere;">根据文件名后缀或正文内容自动推断</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--instruction</code></td>

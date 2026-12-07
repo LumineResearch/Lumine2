@@ -66,10 +66,21 @@ def _check_section(section, allowed, where):
             raise ValueError(f"{where}: {field} has an unsupported key: {exc}") from exc
 
 
+DEFAULT_EXTERNAL_INSTRUCTION = "Play the game and progress through the current objective"
+DEFAULT_EXTERNAL_HANDOFF_RELEASE_KEYS = frozenset(canonical_key(k) for k in ("W", "A", "S", "D"))
+
+
 def apply_config(args, known_games):
     """Fill unset arguments: command line > games.<game> > top level."""
-    config = read_config(args.config, known_games)
-    game_config = config["games"].get(args.game, {})
+    if getattr(args, "prompt", None) is not None and args.config is None and not CONFIG_PATH.is_file():
+        config = {
+            "default_instruction": DEFAULT_EXTERNAL_INSTRUCTION,
+            "default_handoff_release_keys": DEFAULT_EXTERNAL_HANDOFF_RELEASE_KEYS,
+            "games": {},
+        }
+    else:
+        config = read_config(args.config, known_games)
+    game_config = config["games"].get(args.game, {}) if args.game is not None else {}
 
     if args.instruction is None:
         args.instruction = game_config.get("instruction", config["default_instruction"])

@@ -168,7 +168,17 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--game</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Prompt filename under <code>prompts/<wbr>games/<wbr></code>, without <code>.txt</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">Choose interactively from the available games</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Choose interactively from the official games</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--prompt PATH</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">External prompt file (<code>.txt</code>); cannot be combined with <code>--game</code>. Accepts either a full prompt (containing <code>&lt;|action_start|&gt;</code>) or a game-controls snippet (auto-prepends the built-in protocol header)</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Not set</td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--prompt-lang</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Language (<code>en</code>, <code>zh</code>, <code>cn</code>) for protocol header and mode ending</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Inferred from filename suffix or prompt text</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--instruction</code></td>

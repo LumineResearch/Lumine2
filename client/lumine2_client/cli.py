@@ -24,6 +24,11 @@ def parse_args(argv=None):
                         help="Running game executable name, e.g. GTA5.exe (used to focus the game window); "
                              "overrides games.<game>.process_name in config.json")
     parser.add_argument("--game", help="Prompt name in prompts/games/; omit to choose interactively")
+    parser.add_argument("--prompt", type=Path, metavar="PATH",
+                        help="External prompt file (.txt). Supports either a full prompt (containing the action "
+                             "protocol header) or a game-controls snippet (auto-prepends the built-in protocol header)")
+    parser.add_argument("--prompt-lang", choices=("en", "zh", "cn"),
+                        help="Prompt language for protocol header and mode ending (default: inferred from filename or content)")
     parser.add_argument("--start-delay", type=float, default=5,
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
@@ -40,6 +45,10 @@ def parse_args(argv=None):
     parser.add_argument("--model-api-url", metavar="URL",
                         help="Use a compatible model service for this run; overrides MODEL_API_URL and MODEL_BASE_URL")
     args = parser.parse_args(argv)
+    if args.game is not None and args.prompt is not None:
+        parser.error("--game and --prompt cannot be used together")
+    if args.prompt_lang == "cn":
+        args.prompt_lang = "zh"
     if args.model_api_url is not None:
         from lumine2_client.model.client import normalize_endpoint
 
@@ -67,25 +76,55 @@ def parse_args(argv=None):
     return args
 
 
-# prompts/games/<game>.txt holds everything up to the mode section and is shared by
-# both modes; prompts/modes/<mode>[.en].txt supplies the mode-specific ending.
-# Games whose name ends in "_en" (or "-en") use the English mode endings.
+# prompts/games/<game>.txt holds official benchmarked presets;
+# prompts/base/protocol[.en].txt holds the canonical action-protocol header prepended to
+# snippet-only prompts, and prompts/modes/<mode>[.en].txt supplies the mode-specific ending.
+BASE_ROOT = PROMPT_ROOT / "base"
 GAME_ROOT = PROMPT_ROOT / "games"
 MODE_ROOT = PROMPT_ROOT / "modes"
+_PROTOCOL_MARKER = "<|action_start|>"
 
 
-def prompt_language(game):
-    """Prompt language: "en" for games named "*_en" (or "*-en"), otherwise "zh"."""
-    return "en" if game.endswith(("_en", "-en")) else "zh"
+def _contains_cjk(text):
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def prompt_language(game, *, content=None, explicit=None):
+    """Prompt language: explicit override > filename suffix > content CJK check > zh."""
+    if explicit is not None:
+        return "zh" if explicit == "cn" else explicit
+    stem = game.rsplit("/", 1)[-1]
+    if stem.endswith(("_en", "-en")):
+        return "en"
+    if stem.endswith(("_cn", "-cn", "_zh", "-zh")):
+        return "zh"
+    if content is not None:
+        return "zh" if _contains_cjk(content) else "en"
+    return "zh"
 
 
 def list_games():
-    """Prompt names in prompts/games/, which are also the game names in config.json."""
+    """Official prompt names in prompts/games/, which are also the game names in config.json."""
     return sorted((path.stem for path in GAME_ROOT.glob("*.txt")), key=str.casefold)
 
 
+def resolve_game_prompt_path(game):
+    """Resolve a built-in '<name>' game identifier to its prompt file."""
+    if "/" in game or "\\" in game or Path(game).name != game or game in {".", ".."}:
+        raise ValueError(f"Invalid game prompt name: {game!r}")
+    path = GAME_ROOT / f"{game}.txt"
+    if not path.is_file():
+        raise ValueError(f"No prompt for game {game!r}; omit --game to list and choose one.")
+    return path
+
+
 def select_game(args, games):
-    """Resolve --game, or ask for it, before connecting to the model server."""
+    """Resolve --prompt or --game (or ask interactively) before connecting to the model server."""
+    if getattr(args, "prompt", None) is not None:
+        prompt_path = Path(args.prompt)
+        if not prompt_path.is_file():
+            raise ValueError(f"Prompt file not found: {prompt_path}")
+        return None
     if not games:
         raise ValueError(f"No game prompts found in {GAME_ROOT}")
     if args.game is None:
@@ -109,17 +148,42 @@ def select_game(args, games):
     return args.game
 
 
-def load_prompt(game, mode):
-    """Join the shared game prompt with the ending for the server-selected mode."""
-    game_path = GAME_ROOT / f"{game}.txt"
-    suffix = "" if prompt_language(game) == "zh" else f".{prompt_language(game)}"
-    mode_path = MODE_ROOT / f"{mode}{suffix}.txt"
-    body = game_path.read_text(encoding="utf-8-sig").rstrip()
+def load_prompt_file(prompt_path, mode, *, lang=None, name=None):
+    """Load an external or built-in prompt file in dual mode (full prompt or controls snippet)."""
+    path = Path(prompt_path)
+    if not path.is_file():
+        raise ValueError(f"Prompt file not found: {path}")
+    body = path.read_text(encoding="utf-8-sig").rstrip()
     if not body:
-        raise ValueError(f"Empty system prompt: {game_path}")
-    ending = mode_path.read_text(encoding="utf-8-sig").strip()
-    print(f"Using game prompt ({mode} mode): {game_path} + {mode_path.name}", flush=True)
-    return body + "\n\n" + ending
+        raise ValueError(f"Empty system prompt: {path}")
+
+    resolved_lang = prompt_language(name or path.stem, content=body, explicit=lang)
+    suffix = "" if resolved_lang == "zh" else f".{resolved_lang}"
+    has_protocol = _PROTOCOL_MARKER in body
+    has_instruction = "<instruction>" in body
+
+    parts = []
+    labels = []
+    if not has_protocol:
+        base_path = BASE_ROOT / f"protocol{suffix}.txt"
+        parts.append(base_path.read_text(encoding="utf-8-sig").rstrip())
+        labels.append(base_path.name)
+    parts.append(body)
+    labels.append(str(path))
+    if not has_instruction:
+        mode_path = MODE_ROOT / f"{mode}{suffix}.txt"
+        parts.append(mode_path.read_text(encoding="utf-8-sig").strip())
+        labels.append(mode_path.name)
+
+    kind = "full prompt" if has_protocol else "prompt snippet"
+    print(f"Using game {kind} ({mode} mode, {resolved_lang}): {' + '.join(labels)}", flush=True)
+    return "\n\n".join(parts)
+
+
+def load_prompt(game, mode, *, lang=None):
+    """Join the shared game prompt with the ending for the server-selected mode."""
+    game_path = resolve_game_prompt_path(game)
+    return load_prompt_file(game_path, mode, lang=lang, name=game)
 
 
 def build_system_prompt(template, instruction, history_rounds=None):
@@ -157,7 +221,10 @@ def run_evaluation(run_loop, argv=None):
     try:
         with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client:
             server_config = stop.call(client.check_server_config, log_path=save_path)
-            prompt = load_prompt(args.game, client.mode)
+            if args.prompt is not None:
+                prompt = load_prompt_file(args.prompt, client.mode, lang=args.prompt_lang)
+            else:
+                prompt = load_prompt(args.game, client.mode, lang=args.prompt_lang)
             system_prompt = build_system_prompt(
                 prompt, args.instruction, server_config.get("reasoning_history_rounds"))
             model = InterruptibleModel(client, stop)
