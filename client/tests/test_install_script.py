@@ -186,14 +186,29 @@ target.chmod(0o755)
     def test_missing_capture_plugin_is_a_warning_not_a_failure(self):
         self.tool('gst-launch-1.0', '')
         self.tool('gst-inspect-1.0', "import sys\nsys.exit(sys.argv[-1] == 'pipewiresrc')\n")
-        result = self.run_sh(WAYLAND_DISPLAY='wayland-0')
+        result = self.run_sh(WAYLAND_DISPLAY='wayland-0', XDG_CURRENT_DESKTOP='GNOME')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("GStreamer element 'pipewiresrc' is missing", result.stdout)
         self.assertNotIn("'videoconvert' is missing", result.stdout)
         self.assertIn('desktop warning(s)', result.stdout)
         # An X11 session needs ximagesrc instead, which this shim provides.
-        result = self.run_sh(WAYLAND_DISPLAY='', XDG_SESSION_TYPE='x11')
+        result = self.run_sh(WAYLAND_DISPLAY='', XDG_SESSION_TYPE='x11',
+                             XDG_CURRENT_DESKTOP='GNOME')
         self.assertNotIn('GStreamer element', result.stdout)
+
+    def test_with_kwin_capture_missing_gstreamer_is_only_a_note(self):
+        self.tool('busctl', "print('.CaptureScreen method sa{sv}h a{sv} -')\n")
+        self.tool('gst-launch-1.0', '')
+        self.tool('gst-inspect-1.0', "import sys\nsys.exit(sys.argv[-1] == 'pipewiresrc')\n")
+        result = self.run_sh(WAYLAND_DISPLAY='wayland-0', XDG_CURRENT_DESKTOP='KDE')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('KWin capture is available', result.stdout)
+        self.assertIn("NOTE: GStreamer element 'pipewiresrc' is missing", result.stdout)
+        self.assertNotIn("WARNING: GStreamer", result.stdout)
+        # Without the KWin interface, KDE needs GStreamer like any other desktop.
+        self.tool('busctl', "print('.Version property u 4')\n")
+        result = self.run_sh(WAYLAND_DISPLAY='wayland-0', XDG_CURRENT_DESKTOP='KDE')
+        self.assertIn("WARNING: GStreamer element 'pipewiresrc' is missing", result.stdout)
 
     def test_unknown_option_is_rejected_before_any_work(self):
         result = self.run_sh('--bogus')
