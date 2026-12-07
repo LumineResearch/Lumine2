@@ -341,3 +341,13 @@ First, make sure your runtime settings are correct:
 
 > [!IMPORTANT]
 > **The last step is especially easy to overlook—make sure this setting is Off!** Restoring the default mouse sensitivity in Windows and the game does not replace disabling this option separately. It adjusts pointer displacement based on mouse movement speed, which can cause the model to overshoot GUI targets and struggle to click buttons accurately.
+
+
+## Star history
+
+<a href="https://gitstars.io/repo/github/LumineResearch/Lumine2">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://gitstars.io/api/embed/gitstars.svg?provider=github&repo=LumineResearch%2FLumine2&theme=dark&range=90d&metric=stars">
+    <img alt="GitHub star history for LumineResearch/Lumine2" src="https://gitstars.io/api/embed/gitstars.svg?provider=github&repo=LumineResearch%2FLumine2&theme=light&range=90d&metric=stars">
+  </picture>
+</a>
