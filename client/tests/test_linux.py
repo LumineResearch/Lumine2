@@ -176,6 +176,10 @@ class UinputTests(unittest.TestCase):
         self.assertFalse(linux_input.set_key("no-such-key", True))
         self.assertEqual(self.kernel.written, [])
 
+    def test_unknown_mouse_button_is_refused_without_an_event(self):
+        self.assertFalse(linux_input.set_mouse_button("no-such-button", True))
+        self.assertEqual(self.kernel.written, [])
+
     def test_close_destroys_the_device(self):
         linux_input.open_device()
         linux_input.close_device()
