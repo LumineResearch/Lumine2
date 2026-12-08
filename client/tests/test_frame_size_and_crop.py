@@ -32,6 +32,14 @@ class FrameSizeAndCropTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inference.parse_frame_size(bad)
 
+    def test_parse_frame_size_reports_malformed_shapes_clearly(self):
+        # A spec with an "x" but non-integer parts used to leak int()'s own
+        # message ("invalid literal for int() ...") instead of the documented one.
+        for bad in ("1280x720x480", "1280x", "x720", "1280.5x720"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "expected WxH"):
+                    inference.parse_frame_size(bad)
+
     def test_process_frame_respects_target_and_never_upscales(self):
         frame_1440p = np.zeros((1440, 2560, 3), dtype=np.uint8)
         inference.set_target_frame_size("1280x720")
