@@ -147,6 +147,12 @@ An extension can hold a movement key only when it is still down and present in b
 
 For comparisons across modes, use `action_slices_finished_monotonic` or `action_slices_duration_ms` for the six model slices. `action_overrun_ms` uses the slice duration. `action_finished_monotonic` marks worker return after any handoff. Adaptive logs record the held duration and reason under `action_continuity`.
 
+### Direct game-window capture
+
+On Windows, use `--capture-window` with a configured `process_name` or `--process-name Game.exe` to bind Windows Graphics Capture to that window. The client crops the captured window to its client area, including after a resize. This keeps overlapping desktop windows out of the model input and removes dependence on the selected monitor. `--frame-size` still controls the model input size.
+
+The game must remain open, unminimized and focused for input. Focus loss releases held inputs and allows ten seconds to return. Capture failure or a closed window stops the run. RDP disconnect/reconnect recovery requires a separate test on the target session. `--capture-window` and `--no-crop-window` are mutually exclusive. Other platforms reject `--capture-window` before connecting to the model service.
+
 <a id="command-line"></a>
 
 ## C. Command-Line Arguments
@@ -199,6 +205,11 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
       <td valign="top" style="overflow-wrap: anywhere;"><code>--frame-size</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Maximum model input resolution <code>WxH</code> (e.g. <code>960x540</code>) or <code>auto</code> (capped at <code>1920x1080</code>); smaller cropped windows are never upscaled. Overrides <code>LUMINE_FRAME_SIZE</code></td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>1280x720</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--capture-window</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Capture the named game window directly. Windows only; requires a game process and cannot be combined with <code>--no-crop-window</code>.</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
