@@ -18,6 +18,7 @@ Usage:
 from ipaddress import IPv6Address, ip_address
 import json
 import logging
+import math
 import os
 import threading
 import uuid
@@ -52,9 +53,33 @@ def make_model_client(*, endpoint=None):
         api_url=endpoint,
         model=_getenv("MODEL_NAME", default=DEFAULT_MODEL),
         api_key=_getenv("MODEL_API_KEY"),
-        max_tokens=int(_getenv("MODEL_MAX_TOKENS", default="512")),
-        timeout=float(_getenv("MODEL_TIMEOUT", default="60.0")),
+        max_tokens=_positive_int_env("MODEL_MAX_TOKENS", default="512"),
+        timeout=_positive_float_env("MODEL_TIMEOUT", default="60.0"),
     )
+
+
+def _positive_int_env(name, default):
+    """Read an integer env var; reject a bad value instead of a bare int() error."""
+    raw = _getenv(name, default=default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be greater than 0, got {value}")
+    return value
+
+
+def _positive_float_env(name, default):
+    """Read a float env var; reject a bad or non-positive value at startup."""
+    raw = _getenv(name, default=default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number greater than 0, got {value}")
+    return value
 
 
 
