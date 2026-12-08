@@ -267,7 +267,11 @@ def set_key(key, pressed):
 
 
 def set_mouse_button(button, pressed):
-    return _emit((EV_KEY, MOUSE_BUTTONS[button], int(bool(pressed))))
+    """Press or release one mouse button; report whether the button is known."""
+    code = MOUSE_BUTTONS.get(button)
+    if code is None:
+        return False
+    return _emit((EV_KEY, code, int(bool(pressed))))
 
 
 def move_mouse(dx, dy):
