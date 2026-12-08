@@ -15,7 +15,10 @@ def parse_frame_size(spec):
     if "x" not in raw:
         raise ValueError(f"Invalid frame size {spec!r}; expected WxH (e.g. 1280x720) or 'auto'")
     w_str, h_str = raw.split("x", 1)
-    w, h = int(w_str), int(h_str)
+    try:
+        w, h = int(w_str), int(h_str)
+    except ValueError:
+        raise ValueError(f"Invalid frame size {spec!r}; expected WxH (e.g. 1280x720) or 'auto'") from None
     if w < 160 or h < 90:
         raise ValueError(f"Frame size {w}x{h} is too small (minimum 160x90)")
     return (min(w, MAX_FRAME_WIDTH), min(h, MAX_FRAME_HEIGHT))
