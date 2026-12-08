@@ -58,6 +58,21 @@ class ModelEndpointTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "without credentials"):
                 make_model_client()
 
+    def test_invalid_max_tokens_and_timeout_are_rejected_at_startup(self):
+        for name, bad in (("MODEL_MAX_TOKENS", "abc"), ("MODEL_MAX_TOKENS", "-5"),
+                          ("MODEL_MAX_TOKENS", "0"), ("MODEL_MAX_TOKENS", "512.5"),
+                          ("MODEL_TIMEOUT", "abc"), ("MODEL_TIMEOUT", "-5"),
+                          ("MODEL_TIMEOUT", "0"), ("MODEL_TIMEOUT", "inf")):
+            with self.subTest(name=name, bad=bad), patch.dict(os.environ, {name: bad}):
+                with self.assertRaisesRegex(ValueError, name):
+                    make_model_client()
+
+    def test_valid_max_tokens_and_timeout_reach_the_client(self):
+        with patch.dict(os.environ, {"MODEL_MAX_TOKENS": "128", "MODEL_TIMEOUT": "30.5"}):
+            with make_model_client() as client:
+                self.assertEqual(128, client.max_tokens)
+                self.assertEqual(30.5, client.timeout)
+
     def test_reverse_proxy_mount_and_authorized_sibling_routes(self):
         mount = 'https://example.test/proxy/v1/chat/completions/lumine'
         health = dict(reasoning=False, force_thinking_steps=-1, action_window_frames=120, max_len=131072)
