@@ -42,6 +42,8 @@ def parse_args(argv=None):
     parser.add_argument("--model-api-url", metavar="URL",
                         help="Use a compatible model service for this run; overrides MODEL_API_URL and MODEL_BASE_URL")
     args = parser.parse_args(argv)
+    if args.capture_window and sys.platform != "win32":
+        parser.error("--capture-window is only supported on Windows")
     if args.capture_window and args.no_crop_window:
         parser.error("--capture-window cannot be combined with --no-crop-window")
     if args.model_api_url is not None:

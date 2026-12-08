@@ -149,9 +149,9 @@
 
 ### 直接捕获游戏窗口
 
-指定 `--capture-window`，并通过配置中的 `process_name` 或 `--process-name Game.exe` 选择游戏进程，即可将 Windows Graphics Capture 绑定到该窗口。客户端按客户区裁剪窗口画面，并处理窗口尺寸变化。覆盖游戏的其他桌面窗口不会进入模型输入，捕获也无需依赖显示器编号。`--frame-size` 继续控制模型输入尺寸。
+在 Windows 上指定 `--capture-window`，并通过配置中的 `process_name` 或 `--process-name Game.exe` 选择游戏进程，即可将 Windows Graphics Capture 绑定到该窗口。客户端按客户区裁剪窗口画面，并处理窗口尺寸变化。覆盖游戏的其他桌面窗口不会进入模型输入，捕获也无需依赖显示器编号。`--frame-size` 继续控制模型输入尺寸。
 
-发送输入时，游戏需要保持打开、非最小化且获得焦点。失焦后客户端释放按键，并等待十秒恢复焦点。捕获失败或窗口关闭会停止运行。RDP 断线重连后的恢复需要在目标会话中另外验证。`--capture-window` 与 `--no-crop-window` 互斥。
+发送输入时，游戏需要保持打开、非最小化且获得焦点。失焦后客户端释放按键，并等待十秒恢复焦点。捕获失败或窗口关闭会停止运行。RDP 断线重连后的恢复需要在目标会话中另外验证。`--capture-window` 与 `--no-crop-window` 互斥。其他平台会在连接模型服务前拒绝 `--capture-window`。
 
 <a id="command-line"></a>
 
@@ -205,6 +205,11 @@
       <td valign="top" style="overflow-wrap: anywhere;"><code>--frame-size</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">模型输入最大分辨率 <code>WxH</code>（如 <code>960x540</code>）或 <code>auto</code>（上限 <code>1920x1080</code>）；小于该尺寸的裁剪窗口不会放大。会覆盖环境变量 <code>LUMINE_FRAME_SIZE</code></td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>1280x720</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--capture-window</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">直接捕获指定游戏窗口。仅限 Windows；需要游戏进程，不能与 <code>--no-crop-window</code> 同时使用。</td>
+      <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
