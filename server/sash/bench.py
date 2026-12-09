@@ -6,8 +6,8 @@ Run with:
 Executes four automated diagnostic checks with zero external game/dataset dependencies:
   1. Environment, Kernel Dispatch & VRAM/WDDM Spill Audit
   2. Post-Warmup Zero-JIT Check (Triton specialization & compile counters)
-  3. Numerical / "Anti-Dumb" Golden Fidelity Check (ViT checksum + Frame 0 full-vocab logits)
-  4. 4-Part Stage Latency Profile (n=20 Action + n=5 Reasoning turns via snapshot-rewind)
+  3. Numerical / "Anti-Dumb" Golden First-Token Smoke Check (ViT checksum + KL over top-16 & tail bucket, cosine over 48 logits)
+  4. 4-Part In-Process Engine Stage Latency Profile (n=20 Action + n=5 Reasoning turns via snapshot-rewind; excludes HTTP/JSON)
 
 Emits a copy-pasteable Markdown summary to stdout and an optional machine-readable JSON report.
 """
@@ -195,7 +195,7 @@ def compute_kl_with_tail(
     cand_logits: np.ndarray,
     cand_lse_full: float,
 ) -> float:
-    """Compute exact KL(P_ref || P_cand) over supported top-K IDs plus collapsed tail bucket."""
+    """Compute KL(P_ref || P_cand) over top-K IDs plus a collapsed tail bucket."""
     ref_lp = np.asarray(ref_logits, dtype=np.float64) - float(ref_lse_full)
     cand_lp = np.asarray(cand_logits, dtype=np.float64) - float(cand_lse_full)
     p_ref = np.exp(ref_lp)
@@ -217,7 +217,7 @@ def evaluate_golden_fidelity(
     cand_vit_slice: np.ndarray | None = None,
     cand_weight_fingerprint: str | None = None,
 ) -> dict[str, Any]:
-    """Compare candidate full-vocab logits & ViT embedding against golden_ref.json."""
+    """First-token smoke check: compare candidate logits (KL over top-16 + tail bucket, cosine over 48 logits) and ViT embedding against golden_ref.json."""
     ref_fp = golden_ref.get("weight_fingerprint")
     if ref_fp and cand_weight_fingerprint and ref_fp != cand_weight_fingerprint:
         return {
@@ -256,7 +256,7 @@ def evaluate_golden_fidelity(
     cmp_ref = np.concatenate([top16_ref, probe_ref]) if probe_ids else top16_ref
     cmp_cand = logits[cmp_ids]
 
-    # Full-vocab logsumexp in float64 for exact KL(ref || cand).
+    # Full-vocab logsumexp in float64 for top-16 + tail-bucket KL(ref || cand).
     mx = float(np.max(logits))
     cand_lse_full = mx + math.log(float(np.sum(np.exp(logits - mx))))
 
@@ -395,7 +395,7 @@ def evaluate_latency_warnings(
                 "(check for un-sliced fallback loop or oversized MTP_KV_LEN)."
             )
         act = ctx.get("action", {})
-        e2e_norm20_p95 = act.get("e2e_norm20_ms", {}).get("p95", 0.0)
+        e2e_norm20_p95 = act.get("engine_e2e_norm20_ms", {}).get("p95", 0.0)
         if e2e_norm20_p95 > ACTION_NORM20_P95_WARN_MS:
             warnings.append(
                 f"[{c_lbl}] Action norm20_p95 = {e2e_norm20_p95:.1f} ms > {ACTION_NORM20_P95_WARN_MS:.0f} ms "
@@ -566,91 +566,9 @@ def collect_environment_info(device_idx: int = 0) -> dict[str, Any]:
     }
 
 
-def inspect_kernel_dispatch(ex, engine_mod) -> dict[str, Any]:
-    """Build the active kernel dispatch table from a live GraphExecutor."""
-    arch = ex.arch
-    kv_b = ex.kv_backend
-    attn_backend = engine_mod.ATTENTION_BACKEND
-
-    if arch.vit_fp8_opt and arch.is_sm90:
-        vit_attn = f"{arch.vit_attn_mode} (SM90 FP8 ViT)"
-    else:
-        vit_attn = f"{attn_backend} ({engine_mod.flash_attn_func.__module__})"
-
-    if kv_b.kind == "sm90_contig_fp8_vt":
-        llm_prefill_attn = "sm90_prefill_attn_fp8_wgmma"
-        main_decode_attn = f"sm90_decode_attn_fp8 (nsplit={kv_b.nsplit})"
-    elif kv_b.kind == "paged_fp8":
-        if getattr(kv_b, "uses_sm120_prefill", False):
-            llm_prefill_attn = "sm120_fmha_fp8_paged_prefill"
-        elif getattr(kv_b, "uses_triton_fp8_prefill", False):
-            llm_prefill_attn = "triton_fp8_paged_prefill (GQA-packed)"
-        else:
-            llm_prefill_attn = f"{attn_backend} (BF16 gather fallback)"
-        main_decode_attn = f"fused_decode_attn_fp8_paged (nsplit={kv_b.nsplit})"
-    else:
-        llm_prefill_attn = f"{attn_backend} (contig_bf16)"
-        main_decode_attn = f"{attn_backend} (contig_bf16)"
-
-    mtp_decode_attn = f"{attn_backend} ({engine_mod.flash_attn_with_kvcache.__module__})"
-
-    # FP8 / quantized GEMM path audit (including SM89 native rowwise, opt-in f16-accum, and scalar FP8).
-    rowwise = bool(getattr(engine_mod, "_ROWWISE_FP8", False))
-    fast_accum = bool(getattr(engine_mod, "_USE_FAST_ACCUM", False))
-    fused_fp8_dec = bool(arch.fused_fp8_decode)
-    if getattr(ex.w, "use_ampere_quant", False):
-        fp8_gemm = "ampere_quant (W8A8 prefill / INT8 or W4A16 decode)"
-    elif arch.capability == (8, 9):
-        if getattr(engine_mod, "_USE_SM89_FP16_ACCUM", False):
-            fp8_gemm = "sm89_fp16_accum (staged Triton m16n8k32.f16) / decode: fp8w_bf16a_triton"
-        elif getattr(engine_mod, "_SM89_ROWWISE_FAST_ACCUM", False):
-            fp8_gemm = "sm89_rowwise_bf16 (_scaled_mm CUTLASS fast_accum) / decode: fp8w_bf16a_triton"
-        elif engine_mod._use_tens_f32_fp8(128, 4096, 4096):
-            fp8_gemm = "sm89_scalar_fp8 (_scaled_mm f32 + fused epilogue) / decode: fp8w_bf16a_triton"
-        elif getattr(engine_mod, "_SUPPORTS_FP8_MM", False):
-            fp8_gemm = f"scaled_mm (rowwise={rowwise}, fast_accum={fast_accum}) / decode: fp8w_bf16a_triton"
-        else:
-            fp8_gemm = "unfused_dequant (SM89 FP8 MMA path NOT active!)"
-    elif fused_fp8_dec:
-        fp8_gemm = f"scaled_mm (rowwise={rowwise}, fast_accum={fast_accum}) / decode: fp8a_fp8w_fused"
-    else:
-        fp8_gemm = f"scaled_mm (rowwise={rowwise}, fast_accum={fast_accum}) / decode: fp8w_bf16a_triton"
-
-    conv_mod = getattr(engine_mod.causal_conv1d_fn, "__module__", "unknown")
-    conv_path = "causal_conv1d_cuda" if conv_mod.startswith("causal_conv1d") else f"triton_fallback ({conv_mod})"
-
-    vit_graphs = bool(getattr(ex.w.vit, "_cuda_graph_cache", None)) if ex.w.vit is not None else False
-    decode_graphs = ex.graph is not None and ex.mtp_graph is not None
-    unified_graph = bool(getattr(ex, "_use_unified_step_graph", False))
-
-    tp_size = int(getattr(ex, "tp_size", 1))
-    if tp_size <= 1:
-        tp_comms = "single-GPU (TP=1)"
-    else:
-        tp_ctx = getattr(ex, "tp_ctx", None)
-        mode = getattr(tp_ctx, "transport", None) or getattr(tp_ctx, "mode", None)
-        if mode and "shm" in str(mode).lower():
-            tp_comms = f"TP={tp_size} Mapped SHM ({mode})"
-        else:
-            tp_comms = f"TP={tp_size} NVLink P2P"
-
-    return {
-        "vit_attn_backend": vit_attn,
-        "llm_prefill_attn_backend": llm_prefill_attn,
-        "main_decode_attn_backend": main_decode_attn,
-        "mtp_decode_attn_backend": mtp_decode_attn,
-        "kv_cache_backend": kv_b.kind,
-        "fp8_gemm_path": fp8_gemm,
-        "causal_conv1d_path": conv_path,
-        "cuda_graphs": {
-            "vit": vit_graphs,
-            "decode": decode_graphs,
-            "unified_decode": unified_graph,
-        },
-        "tp_comms_path": tp_comms,
-        "action_grammar": ex.action_grammar is not None,
-        "sparse_grammar_head": bool(ex.action_grammar and ex.action_grammar.sparse_head),
-    }
+def inspect_kernel_dispatch(ex) -> dict[str, Any]:
+    """Return the active kernel dispatch table reported by the live executor."""
+    return ex.describe_dispatch()
 
 
 def audit_weight_devices(weights_obj) -> list[str]:
@@ -700,58 +618,20 @@ def audit_weight_devices(weights_obj) -> list[str]:
 # ── image / prompt preprocessing (exact server.py parity) ─────────────────────
 
 def _preprocess_frame_exact(raw: bytes, processor, device, dtype):
-    """Exact CPU-bicubic + GPU-normalize image preprocessor matching sash/server.py."""
-    import torch
-    from transformers.image_processing_utils_fast import SizeDict
-    from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize as _smart_resize
-
-    try:
-        from torchvision.io import decode_jpeg as _tv_decode_jpeg
-    except Exception:
-        _tv_decode_jpeg = None
+    """Preprocess one frame via the shared sash.vision_preprocess path used by sash.server."""
+    from sash.vision_preprocess import preprocess_image
 
     ip = processor.image_processor
-    ps, ms, tps = ip.patch_size, ip.merge_size, ip.temporal_patch_size
-
-    if raw[:2] == b"\xff\xd8" and _tv_decode_jpeg is not None:
-        t = _tv_decode_jpeg(torch.frombuffer(bytearray(raw), dtype=torch.uint8)).unsqueeze(0)
-    else:
-        pil = Image.open(io.BytesIO(raw)).convert("RGB")
-        t = torch.from_numpy(np.asarray(pil)).permute(2, 0, 1).unsqueeze(0)
-
-    h, w = t.shape[-2:]
-    rh, rw = _smart_resize(
-        h, w, factor=ps * ms,
-        min_pixels=ip.size["shortest_edge"],
-        max_pixels=ip.size["longest_edge"],
+    pv, thw_cpu, nH, nW = preprocess_image(
+        raw,
+        raw[:2] == b"\xff\xd8",
+        ip,
+        device,
+        dtype,
     )
-    try:
-        t = ip.resize(image=t, size=SizeDict(height=rh, width=rw), resample=ip.resample)
-    except TypeError:
-        import torchvision.transforms.functional as _tvf
-
-        t = _tvf.resize(t, [rh, rw], interpolation=_tvf.InterpolationMode.BICUBIC, antialias=True)
-    t = t.to(device, non_blocking=True)
-    t = ip.rescale_and_normalize(
-        t, ip.do_rescale, ip.rescale_factor,
-        ip.do_normalize, ip.image_mean, ip.image_std,
-    )
-    bs, ch = t.shape[:2]
-    nH, nW = rh // ps, rw // ps
-    p = (
-        t.reshape(bs, ch, nH // ms, ms, ps, nW // ms, ms, ps)
-        .permute(0, 2, 5, 3, 6, 1, 4, 7)
-    )
-    pv = (
-        p.unsqueeze(6)
-        .expand(-1, -1, -1, -1, -1, -1, tps, -1, -1)
-        .reshape(bs, nH * nW, ch * tps * ps * ps)[0]
-        .to(dtype=dtype)
-    )
-    thw_cpu = torch.tensor([[1, nH, nW]], dtype=torch.long)
     thw = thw_cpu.to(device)
     thw._cpu_grid = thw_cpu.tolist()
-    n_img = (nH * nW) // (ms ** 2)
+    n_img = (nH * nW) // (ip.merge_size ** 2)
     return pv, thw, n_img
 
 
@@ -938,7 +818,7 @@ def run_golden_check(
             chk_idx = _vit_checksum_indices(vit_flat.size, 64)
             vit_slice = vit_flat[chk_idx]
 
-        # 2) Deterministic Frame 0 prefill (full-vocab logits, temperature=0 greedy check).
+        # 2) Deterministic Frame 0 first-token prefill smoke check.
         ex._next_prefill_skip_lm_head = False
         logits, _ = ex.prefill(req, ids, pixel_values=pv, grid_thw=thw)
         torch.cuda.synchronize()
@@ -1231,14 +1111,14 @@ def run_latency_profile(
                     "llm_prefill_ms": summarize_samples(pf_ms_l),
                     "decode_ms": summarize_samples(dec_ms_l),
                     "host_ms": summarize_samples(host_ms_l),
-                    "e2e_ms": summarize_samples(e2e_ms_l),
+                    "engine_e2e_ms": summarize_samples(e2e_ms_l),
                     "steps_mean": round(sum(steps_l) / len(steps_l), 2),
                     "emitted_tokens_mean": round(sum(toks_l) / len(toks_l), 2),
                     "accepted_tok_per_step": round(sum(acc_per_step_l) / len(acc_per_step_l), 2),
                 }
                 if is_action:
                     out["decode_norm20_ms"] = summarize_samples(dec_norm20_l)
-                    out["e2e_norm20_ms"] = summarize_samples(e2e_norm20_l)
+                    out["engine_e2e_norm20_ms"] = summarize_samples(e2e_norm20_l)
                 else:
                     out["ms_per_tok"] = summarize_samples(ms_per_tok_l)
                 return out
@@ -1332,14 +1212,14 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"max_diff=`{gold['max_abs_diff']:.4f}`, top1=`{gold['top1_match']}`, "
             f"top5=`{gold['top5_overlap']:.2f}`{vit_s}"
         )
-    lines.append(f"| Golden Logits Fidelity | **{gold['status']}** | {gold_detail} |")
+    lines.append(f"| Golden First-Token Smoke | **{gold['status']}** | {gold_detail} |")
     lines.append("")
 
     if ctxs:
-        lines.append("#### 4-Part Stage Latency Profile (Snapshot-Rewind)")
+        lines.append("#### 4-Part Stage Latency Profile (In-Process Engine, Snapshot-Rewind; excludes HTTP/JSON)")
         lines.append(
             "| Context | Mode | ViT (ms) | Prefill (ms) | Decode (ms) | Norm20 / ms·tok | Host (ms) | "
-            "E2E p50 / p95 / p99 (ms) | Steps | Tok/Step | MTP hop |"
+            "Engine E2E p50 / p95 / p99 (ms) | Steps | Tok/Step | MTP hop |"
         )
         lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for c in ctxs:
@@ -1349,9 +1229,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"| {lbl} | Action (n={a['turns']}) | "
                 f"{a['vit_prefill_ms']['p50']:.1f} | {a['llm_prefill_ms']['p50']:.1f} | "
-                f"{a['decode_ms']['p50']:.1f} | {a['e2e_norm20_ms']['p50']:.1f} (p95 {a['e2e_norm20_ms']['p95']:.1f}) | "
+                f"{a['decode_ms']['p50']:.1f} | {a['engine_e2e_norm20_ms']['p50']:.1f} (p95 {a['engine_e2e_norm20_ms']['p95']:.1f}) | "
                 f"{a['host_ms']['p50']:.1f} | "
-                f"{a['e2e_ms']['p50']:.1f} / {a['e2e_ms']['p95']:.1f} / {a['e2e_ms']['p99']:.1f} | "
+                f"{a['engine_e2e_ms']['p50']:.1f} / {a['engine_e2e_ms']['p95']:.1f} / {a['engine_e2e_ms']['p99']:.1f} | "
                 f"{a['steps_mean']:.1f} | {a['accepted_tok_per_step']:.2f} | {mtp_s} |"
             )
             r = c["reasoning"]
@@ -1360,7 +1240,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
                 f"{r['vit_prefill_ms']['p50']:.1f} | {r['llm_prefill_ms']['p50']:.1f} | "
                 f"{r['decode_ms']['p50']:.1f} | {r['ms_per_tok']['p50']:.2f} ms/tok | "
                 f"{r['host_ms']['p50']:.1f} | "
-                f"{r['e2e_ms']['p50']:.1f} / {r['e2e_ms']['p95']:.1f} / {r['e2e_ms']['p99']:.1f} | "
+                f"{r['engine_e2e_ms']['p50']:.1f} / {r['engine_e2e_ms']['p95']:.1f} / {r['engine_e2e_ms']['p99']:.1f} | "
                 f"{r['steps_mean']:.1f} | {r['accepted_tok_per_step']:.2f} | {mtp_s} |"
             )
         lines.append("")
@@ -1612,7 +1492,7 @@ def run_bench(args: argparse.Namespace) -> dict[str, Any]:
             jit_res["rank1"] = {"armed_at": r1_arm, **r1_jit}
 
         # Check 1: Kernel Dispatch & VRAM/WDDM Spill Audit.
-        dispatch = inspect_kernel_dispatch(ex, engine)
+        dispatch = inspect_kernel_dispatch(ex)
         peak_reserved = max(
             peak_reserved_warmup,
             int(torch.cuda.max_memory_reserved(0)),

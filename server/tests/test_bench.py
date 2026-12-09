@@ -193,8 +193,8 @@ class BenchHelperTests(unittest.TestCase):
                     "decode_ms": {"mean": 80.0, "p50": 80.0, "p95": 85.0, "p99": 88.0},
                     "decode_norm20_ms": {"mean": 110.0, "p50": 110.0, "p95": 120.0, "p99": 125.0},
                     "host_ms": {"mean": 5.0, "p50": 5.0, "p95": 6.0, "p99": 7.0},
-                    "e2e_ms": {"mean": 193.0, "p50": 193.0, "p95": 205.0, "p99": 211.0},
-                    "e2e_norm20_ms": {"mean": 223.0, "p50": 223.0, "p95": 240.0, "p99": 248.0},
+                    "engine_e2e_ms": {"mean": 193.0, "p50": 193.0, "p95": 205.0, "p99": 211.0},
+                    "engine_e2e_norm20_ms": {"mean": 223.0, "p50": 223.0, "p95": 240.0, "p99": 248.0},
                     "steps_mean": 5.0,
                     "emitted_tokens_mean": 14.5,
                     "accepted_tok_per_step": 2.9,
@@ -206,7 +206,7 @@ class BenchHelperTests(unittest.TestCase):
                     "decode_ms": {"mean": 180.0, "p50": 180.0, "p95": 190.0, "p99": 195.0},
                     "ms_per_tok": {"mean": 4.2, "p50": 4.2, "p95": 4.5, "p99": 4.6},
                     "host_ms": {"mean": 5.0, "p50": 5.0, "p95": 6.0, "p99": 7.0},
-                    "e2e_ms": {"mean": 293.0, "p50": 293.0, "p95": 310.0, "p99": 318.0},
+                    "engine_e2e_ms": {"mean": 293.0, "p50": 293.0, "p95": 310.0, "p99": 318.0},
                     "steps_mean": 18.0,
                     "emitted_tokens_mean": 43.0,
                     "accepted_tok_per_step": 2.39,
@@ -268,7 +268,9 @@ class BenchHelperTests(unittest.TestCase):
         self.assertIn("### SASH Hardware & PR Verification Report", md)
         self.assertIn("#### Kernel Dispatch", md)
         self.assertIn("#### Diagnostic Audits", md)
-        self.assertIn("#### 4-Part Stage Latency Profile", md)
+        self.assertIn("Golden First-Token Smoke", md)
+        self.assertIn("#### 4-Part Stage Latency Profile (In-Process Engine", md)
+        self.assertIn("Engine E2E p50 / p95 / p99 (ms)", md)
         self.assertIn("32K", md)
         self.assertIn("--sash-budget 32k", md)
         parsed = json.loads(json.dumps(report))
@@ -308,32 +310,95 @@ class BenchHelperTests(unittest.TestCase):
         broken = PinnedBF16Embedding(w_raw, dev_ptr=None)
         self.assertEqual(len(bench.audit_weight_devices(SimpleNamespace(embed=broken))), 1)
 
-    def test_inspect_kernel_dispatch_recognizes_sm89_rowwise_and_ampere(self):
+    def test_inspect_kernel_dispatch_delegates_to_executor(self):
+        expected = {
+            "vit_attn_backend": "fa2",
+            "llm_prefill_attn_backend": "triton_fp8_paged_prefill (GQA-packed)",
+            "main_decode_attn_backend": "fused_decode_attn_fp8_paged (nsplit=32)",
+            "mtp_decode_attn_backend": "fa2",
+            "kv_cache_backend": "paged_fp8",
+            "fp8_gemm_path": "scaled_mm_f32_epilogue (rowwise=False, fast_accum=False) / decode: fp8w_bf16a_triton",
+            "causal_conv1d_path": "causal_conv1d_cuda",
+            "cuda_graphs": {"vit": True, "decode": True, "unified_decode": False},
+            "tp_comms_path": "single-GPU (TP=1)",
+            "action_grammar": True,
+            "sparse_grammar_head": True,
+        }
+
+        class _FakeExecutor:
+            def describe_dispatch(self):
+                return expected
+
+        self.assertIs(bench.inspect_kernel_dispatch(_FakeExecutor()), expected)
+
+    def test_kv_backend_describe_attn(self):
+        import torch
+        from sash.kernels.arch_profile import resolve_arch_profile
+        from sash.kernels.kv_backend import (
+            ContigBF16Backend,
+            PagedFP8Backend,
+            SM90ContigFP8VTBackend,
+        )
+
+        arch90 = resolve_arch_profile((9, 0), sm_count=132, env={})
+        kv90 = SM90ContigFP8VTBackend(arch90, 16, 4, 256, torch.bfloat16)
+        pf90, dec90 = kv90.describe_attn("fa3")
+        self.assertEqual(pf90, "sm90_prefill_attn_fp8_wgmma")
+        self.assertIn("sm90_decode_attn_fp8", dec90)
+
+        arch89 = resolve_arch_profile((8, 9), sm_count=36, env={})
+        kv89 = PagedFP8Backend(arch89, 16, 4, 256, torch.bfloat16)
+        pf89, dec89 = kv89.describe_attn("portable")
+        self.assertIn("triton_fp8_paged_prefill", pf89)
+        self.assertIn("fused_decode_attn_fp8_paged", dec89)
+
+        kv_bf16 = ContigBF16Backend(arch89, 16, 4, 256, torch.bfloat16)
+        self.assertEqual(kv_bf16.describe_attn("portable"), ("portable (contig_bf16)", "portable (contig_bf16)"))
+
+    def test_shared_vision_preprocess_parity(self):
+        import torch
         from types import SimpleNamespace
+        from sash.vision_preprocess import decode_and_resize_cpu, preprocess_image
 
-        arch89 = SimpleNamespace(capability=(8, 9), is_sm90=False, vit_fp8_opt=False, fused_fp8_decode=False)
-        kv_b = SimpleNamespace(kind="paged_fp8", uses_sm120_prefill=False, uses_triton_fp8_prefill=True, nsplit=32)
-        dummy_fn = SimpleNamespace(__module__="sash.kernels.attention_portable")
-        ex = SimpleNamespace(
-            arch=arch89, kv_backend=kv_b, w=SimpleNamespace(vit=None, use_ampere_quant=False),
-            graph=object(), mtp_graph=object(), _use_unified_step_graph=False, tp_size=1, action_grammar=None,
-        )
-        eng = SimpleNamespace(
-            ATTENTION_BACKEND="portable", flash_attn_func=dummy_fn, flash_attn_with_kvcache=dummy_fn,
-            causal_conv1d_fn=dummy_fn, _ROWWISE_FP8=True, _USE_FAST_ACCUM=False,
-            _SM89_ROWWISE_FAST_ACCUM=True, _USE_SM89_FP16_ACCUM=False, _SUPPORTS_FP8_MM=True,
-            _use_tens_f32_fp8=lambda m, k, n: False,
-        )
-        d = bench.inspect_kernel_dispatch(ex, eng)
-        self.assertIn("sm89_rowwise_bf16", d["fp8_gemm_path"])
-        self.assertNotIn("unfused_dequant", d["fp8_gemm_path"])
+        class _FakeIP:
+            patch_size = 16
+            merge_size = 2
+            temporal_patch_size = 2
+            size = {"shortest_edge": 16 * 16 * 4, "longest_edge": 1280 * 720}
+            resample = 3
+            do_rescale = True
+            rescale_factor = 1.0 / 255.0
+            do_normalize = True
+            image_mean = [0.5, 0.5, 0.5]
+            image_std = [0.5, 0.5, 0.5]
 
-        ex_amp = SimpleNamespace(
-            arch=arch89, kv_backend=kv_b, w=SimpleNamespace(vit=None, use_ampere_quant=True),
-            graph=object(), mtp_graph=object(), _use_unified_step_graph=False, tp_size=1, action_grammar=None,
+            def resize(self, image, size, resample):
+                raise TypeError("simulate transformers >= 5.24 resize signature change")
+
+            def rescale_and_normalize(self, t, do_rescale, rescale_factor, do_normalize, mean, std):
+                out = t.float() * rescale_factor
+                return (out - 0.5) / 0.5
+
+        _, raw, _ = bench.load_fixture_frames()[0]
+        ip = _FakeIP()
+        t_cpu, rh, rw, orig_wh = decode_and_resize_cpu(raw, True, ip)
+        self.assertEqual(orig_wh, (1280, 720))
+        self.assertEqual(tuple(t_cpu.shape), (1, 3, rh, rw))
+
+        pv1, thw1, nH1, nW1 = preprocess_image(raw, True, ip, torch.device("cpu"), torch.bfloat16)
+        pv2, thw2, nH2, nW2 = preprocess_image(
+            raw, True, ip, torch.device("cpu"), torch.bfloat16, predecoded=(t_cpu, rh, rw)
         )
-        d_amp = bench.inspect_kernel_dispatch(ex_amp, eng)
-        self.assertIn("ampere_quant", d_amp["fp8_gemm_path"])
+        self.assertTrue(torch.equal(pv1, pv2))
+        self.assertTrue(torch.equal(thw1, thw2))
+        self.assertEqual((nH1, nW1), (nH2, nW2))
+
+        pv3, thw3, n_img = bench._preprocess_frame_exact(
+            raw, SimpleNamespace(image_processor=ip), torch.device("cpu"), torch.bfloat16
+        )
+        self.assertTrue(torch.equal(pv1, pv3))
+        self.assertEqual(thw3._cpu_grid, [[1, nH1, nW1]])
+        self.assertEqual(n_img, (nH1 * nW1) // 4)
 
 
 if __name__ == "__main__":

@@ -1586,6 +1586,8 @@ class GraphExecutor:
         self._mtp_prefill_pos = 0
         self._mtp_prefill_rope_pos = 0
         self.graph       = None
+        self.mtp_graph   = None
+        self._use_unified_step_graph = False
         self.capturing   = False
         self._close_ids  = None                  # lazily built by close_turn_ids()
         self._step_kv_rows  = 0                  # KV rows the last decode step kept
@@ -1606,6 +1608,71 @@ class GraphExecutor:
                 self.setup_graph()
         from sash.diagnostics.phase_decode_timing import make_event_pool
         self._phase_timing_pool = make_event_pool()
+
+    def describe_dispatch(self) -> dict[str, object]:
+        """Return the active kernel dispatch table selected by this executor."""
+        arch = self.arch
+        kv_b = self.kv_backend
+
+        if arch.vit_fp8_opt and arch.is_sm90:
+            vit_attn = f"{arch.vit_attn_mode} (SM90 FP8 ViT)"
+        else:
+            vit_attn = f"{ATTENTION_BACKEND} ({flash_attn_func.__module__})"
+
+        llm_prefill_attn, main_decode_attn = kv_b.describe_attn(ATTENTION_BACKEND)
+        mtp_decode_attn = f"{ATTENTION_BACKEND} ({flash_attn_with_kvcache.__module__})"
+
+        decode_gemm = "fp8a_fp8w_fused" if arch.fused_fp8_decode else "fp8w_bf16a_triton"
+        if not _SUPPORTS_FP8_MM:
+            fp8_gemm = f"unfused_dequant (no hardware FP8 MMA) / decode: {decode_gemm}"
+        elif _use_tens_f32_fp8(128, 4096, 4096):
+            fp8_gemm = (
+                f"scaled_mm_f32_epilogue (rowwise={_ROWWISE_FP8}, fast_accum={_USE_FAST_ACCUM}) "
+                f"/ decode: {decode_gemm}"
+            )
+        else:
+            fp8_gemm = (
+                f"scaled_mm (rowwise={_ROWWISE_FP8}, fast_accum={_USE_FAST_ACCUM}) "
+                f"/ decode: {decode_gemm}"
+            )
+
+        conv_mod = causal_conv1d_fn.__module__
+        conv_path = (
+            "causal_conv1d_cuda"
+            if conv_mod.startswith("causal_conv1d")
+            else f"triton_fallback ({conv_mod})"
+        )
+
+        vit_graphs = bool(getattr(self.w.vit, "_cuda_graph_cache", None)) if self.w.vit is not None else False
+        decode_graphs = self.graph is not None and self.mtp_graph is not None
+        unified_graph = bool(self._use_unified_step_graph)
+
+        if self.tp_size <= 1:
+            tp_comms = "single-GPU (TP=1)"
+        else:
+            transport = self.tp_ctx.transport if self.tp_ctx is not None else "p2p"
+            if "shm" in str(transport).lower():
+                tp_comms = f"TP={self.tp_size} Mapped SHM ({transport})"
+            else:
+                tp_comms = f"TP={self.tp_size} NVLink P2P"
+
+        return {
+            "vit_attn_backend": vit_attn,
+            "llm_prefill_attn_backend": llm_prefill_attn,
+            "main_decode_attn_backend": main_decode_attn,
+            "mtp_decode_attn_backend": mtp_decode_attn,
+            "kv_cache_backend": kv_b.kind,
+            "fp8_gemm_path": fp8_gemm,
+            "causal_conv1d_path": conv_path,
+            "cuda_graphs": {
+                "vit": vit_graphs,
+                "decode": decode_graphs,
+                "unified_decode": unified_graph,
+            },
+            "tp_comms_path": tp_comms,
+            "action_grammar": self.action_grammar is not None,
+            "sparse_grammar_head": bool(self.action_grammar and self.action_grammar.sparse_head),
+        }
 
     def set_action_only(self, enabled):
         if type(enabled) is not bool:
