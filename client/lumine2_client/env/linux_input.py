@@ -1,9 +1,11 @@
-"""Linux keyboard and relative mouse input through a uinput virtual device.
+"""Linux keyboard and mouse input through uinput virtual devices.
 
 The kernel delivers these events like those of a physical keyboard and mouse,
 so X11, XWayland (Proton/Wine) and native Wayland games all receive them. Key
 names match windows_input.KEYBOARD_MAPPING and, like its scan codes, address
-physical key positions. Requires write access to /dev/uinput (docs/INSTALL.md).
+physical key positions. Mouse movement is relative, as the model sends it; a
+second, absolute pointer only places the pointer on the game window. Requires
+write access to /dev/uinput (docs/INSTALL.md).
 
 The kernel releases every held key when the device is destroyed, including
 when this process dies.
@@ -21,9 +23,12 @@ UINPUT_PATH = "/dev/uinput"
 # A compositor needs a moment to adopt a new device; earlier events are lost.
 SETTLE_SECONDS = 1.0
 
-EV_SYN, EV_KEY, EV_REL = 0x00, 0x01, 0x02
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0x00, 0x01, 0x02, 0x03
 SYN_REPORT = 0
 REL_X, REL_Y, REL_WHEEL = 0x00, 0x01, 0x08
+ABS_X, ABS_Y = 0x00, 0x01
+ABS_RANGE = 65535
+POINTER_DEVICE_NAME = "Lumine2 virtual pointer"
 BUS_VIRTUAL = 0x06
 KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_F12 = 29, 97, 88
 MOUSE_BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
@@ -158,13 +163,16 @@ def _ioc(direction, kind, number, size):
 
 
 _SETUP = struct.Struct("HHHH80sI")  # struct uinput_setup
+_ABS_SETUP = struct.Struct("HxxiiiiII")  # struct uinput_abs_setup: code, then input_absinfo
 _EVENT = struct.Struct("llHHi")  # struct input_event; the kernel stamps the time
 UI_DEV_CREATE = _ioc(0, "U", 1, 0)
 UI_DEV_DESTROY = _ioc(0, "U", 2, 0)
 UI_DEV_SETUP = _ioc(_IOC_WRITE, "U", 3, _SETUP.size)
+UI_ABS_SETUP = _ioc(_IOC_WRITE, "U", 4, _ABS_SETUP.size)
 UI_SET_EVBIT = _ioc(_IOC_WRITE, "U", 100, 4)
 UI_SET_KEYBIT = _ioc(_IOC_WRITE, "U", 101, 4)
 UI_SET_RELBIT = _ioc(_IOC_WRITE, "U", 102, 4)
+UI_SET_ABSBIT = _ioc(_IOC_WRITE, "U", 103, 4)
 _KEY_BITMAP_BYTES = 96  # KEY_CNT / 8
 EVIOCGKEY = _ioc(_IOC_READ, "E", 0x18, _KEY_BITMAP_BYTES)
 EVIOCGBIT_KEY = _ioc(_IOC_READ, "E", 0x20 + EV_KEY, _KEY_BITMAP_BYTES)
@@ -180,9 +188,15 @@ UINPUT_HELP = (
 
 
 class _Device:
-    """One virtual device carrying every supported key, mouse button and axis."""
+    """One virtual device carrying every supported key, mouse button and axis.
 
-    def __init__(self):
+    With absolute=True it is instead a pointer that is placed at a position on
+    the desktop. That needs a device of its own: a device with absolute axes is
+    an absolute pointer (like a tablet) to libinput, and games that lock the
+    pointer need the relative one for camera movement.
+    """
+
+    def __init__(self, absolute=False):
         try:
             # Blocking on purpose: a write then either takes every event or
             # fails, instead of dropping a key release with EAGAIN.
@@ -195,13 +209,25 @@ class _Device:
                                f"input.\n{UINPUT_HELP}") from exc
         try:
             fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
-            for code in sorted({*KEYBOARD_MAPPING.values(), *MOUSE_BUTTONS.values()}):
-                fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
-            fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)
-            for code in (REL_X, REL_Y, REL_WHEEL):
-                fcntl.ioctl(self.fd, UI_SET_RELBIT, code)
+            if absolute:
+                # libinput adopts an absolute device as a pointer only if it has a
+                # button; this one never presses it.
+                fcntl.ioctl(self.fd, UI_SET_KEYBIT, MOUSE_BUTTONS["left"])
+                fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
+                for code in (ABS_X, ABS_Y):
+                    fcntl.ioctl(self.fd, UI_SET_ABSBIT, code)
+                    fcntl.ioctl(self.fd, UI_ABS_SETUP, _ABS_SETUP.pack(code, 0, 0, ABS_RANGE,
+                                                                        0, 0, 0))
+                name, product = POINTER_DEVICE_NAME, 0x0002
+            else:
+                for code in sorted({*KEYBOARD_MAPPING.values(), *MOUSE_BUTTONS.values()}):
+                    fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
+                fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_REL)
+                for code in (REL_X, REL_Y, REL_WHEEL):
+                    fcntl.ioctl(self.fd, UI_SET_RELBIT, code)
+                name, product = DEVICE_NAME, 0x0001
             fcntl.ioctl(self.fd, UI_DEV_SETUP,
-                        _SETUP.pack(BUS_VIRTUAL, 0x4C32, 0x0001, 1, DEVICE_NAME.encode(), 0))
+                        _SETUP.pack(BUS_VIRTUAL, 0x4C32, product, 1, name.encode(), 0))
             fcntl.ioctl(self.fd, UI_DEV_CREATE)
         except BaseException:
             os.close(self.fd)
@@ -231,6 +257,7 @@ class _Device:
 
 
 _device = None
+_pointer = None
 _lock = threading.Lock()
 
 
@@ -242,10 +269,20 @@ def open_device():
             _device = _Device()
 
 
-def close_device():
-    global _device
+def open_pointer():
+    """Create the absolute pointer ahead of its first use, so it can settle."""
+    global _pointer
     with _lock:
-        device, _device = _device, None
+        if _pointer is None:
+            _pointer = _Device(absolute=True)
+
+
+def close_device():
+    global _device, _pointer
+    with _lock:
+        devices = (_device, _pointer)
+        _device = _pointer = None
+    for device in devices:
         if device is not None:
             device.close()
 
@@ -277,6 +314,28 @@ def move_mouse(dx, dy):
 def scroll(clicks):
     # One click is one wheel detent, like WHEEL_DELTA on Windows; positive is up.
     return _emit((EV_REL, REL_WHEEL, clicks))
+
+
+def place_pointer(x, y, desktop):
+    """Put the pointer at (x, y) of a desktop spanning (left, top, width, height).
+
+    The compositor maps the absolute pointer's range onto all monitors
+    together, so this works wherever the pointer is, also over Wayland windows
+    that XWarpPointer cannot reach.
+    """
+    global _pointer
+    left, top, width, height = desktop
+    if width <= 1 or height <= 1:
+        return False
+
+    def scaled(value, origin, size):
+        return min(ABS_RANGE, max(0, round((value - origin) * ABS_RANGE / (size - 1))))
+
+    with _lock:
+        if _pointer is None:
+            _pointer = _Device(absolute=True)
+        return _pointer.emit(((EV_ABS, ABS_X, scaled(x, left, width)),
+                              (EV_ABS, ABS_Y, scaled(y, top, height))))
 
 
 def open_keyboards():
