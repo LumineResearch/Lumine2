@@ -12,14 +12,17 @@ Why this exists:
   throughput (2048 FLOP/clk/SM) on stock, unmodified drivers across both Linux
   and native Windows (``triton-windows``).
 
-Numerical safety (zero overflow, Golden Fidelity PASS vs SM120 reference):
+Numerical safety (no overflow observed on Qwen3.5-9B golden tests vs SM120 reference):
   1. Trunk/ViT weights are quantized to ``SM89_F16ACC_WEIGHT_MAX = 28.0``
      (``448.0 / 16``, an exact ``2^-4`` exponent shift preserving every normal
      FP8 E4M3 mantissa bit) while activations and ``lm_head`` keep full
-     ``[-448, 448]`` range.
+     ``[-448, 448]`` range. Note: decode reads the same trunk weights, so this
+     also reduces dynamic range for decode.
   2. Each ``BK = 64`` tile (only 2 k-steps of ``m16n8k32``) accumulates in FP16
      registers and is immediately promoted into an FP32 accumulator before the
-     next K-block, preventing FP16 saturation even under extreme SiLU spikes.
+     next K-block. While adversarial worst-case inputs could still exceed
+     FP16 max (``64 * 448 * 28 > 65504``), realistic Qwen3.5-9B activations
+     stay well below saturation even under SiLU spikes.
   3. Supports both fused-scale BF16 output (``apply_scale=True``, eliminating
      the separate epilogue pass on ``qkv``/``in``/ViT) and raw FP32 output
      (``apply_scale=False``, feeding ``fused_add_rms_norm_fp8_scaled`` and

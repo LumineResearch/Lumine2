@@ -112,6 +112,7 @@ class ArchProfile:
     is_rocm: bool = False        # True on AMD ROCm/HIP GPUs
     supports_fp8_mm: bool = True # True iff torch._scaled_mm FP8 is supported on this GPU
     sm89_fp16_accum: bool = False  # Opt-in on Ada SM89 via SM89_FP16_ACCUM=1
+    sm89_rowwise_fast_accum: bool = False  # Default on Ada SM89 unless SM89_ROWWISE_FAST_ACCUM=0 or SM89_FP16_ACCUM=1
 
     @property
     def is_sm89(self) -> bool:
@@ -159,6 +160,11 @@ def resolve_arch_profile(
     else:
         decode_nsplit = config.get_int("FUSED_DECODE_NSPLIT", environ=env)
 
+    sm89_fp16_accum = is_89 and config.get_bool("SM89_FP16_ACCUM", environ=env)
+    sm89_rowwise_fast_accum = (
+        is_89 and (not sm89_fp16_accum) and config.get_bool("SM89_ROWWISE_FAST_ACCUM", environ=env)
+    )
+
     return ArchProfile(
         arch_name=arch_name,
         capability=cap,
@@ -176,7 +182,8 @@ def resolve_arch_profile(
         tp_size=tp_size,
         is_rocm=is_rocm,
         supports_fp8_mm=fp8_mm,
-        sm89_fp16_accum=is_89 and config.get_bool("SM89_FP16_ACCUM", environ=env),
+        sm89_fp16_accum=sm89_fp16_accum,
+        sm89_rowwise_fast_accum=sm89_rowwise_fast_accum,
     )
 
 

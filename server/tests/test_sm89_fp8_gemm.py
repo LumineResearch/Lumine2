@@ -18,17 +18,27 @@ class TestSM89ArchProfile(unittest.TestCase):
         p_default = resolve_arch_profile((8, 9), sm_count=76, env={})
         self.assertTrue(p_default.is_sm89)
         self.assertFalse(p_default.sm89_fp16_accum)
+        self.assertTrue(p_default.sm89_rowwise_fast_accum)
 
         p_on = resolve_arch_profile((8, 9), sm_count=76, env={"SM89_FP16_ACCUM": "1"})
         self.assertTrue(p_on.sm89_fp16_accum)
+        self.assertFalse(p_on.sm89_rowwise_fast_accum)
 
         p_off = resolve_arch_profile((8, 9), sm_count=76, env={"SM89_FP16_ACCUM": "0"})
         self.assertFalse(p_off.sm89_fp16_accum)
+        self.assertTrue(p_off.sm89_rowwise_fast_accum)
 
-    def test_non_sm89_never_enables_sm89_fp16_accum(self):
+        p_rw_off = resolve_arch_profile((8, 9), sm_count=76, env={"SM89_ROWWISE_FAST_ACCUM": "0"})
+        self.assertFalse(p_rw_off.sm89_fp16_accum)
+        self.assertFalse(p_rw_off.sm89_rowwise_fast_accum)
+
+    def test_non_sm89_never_enables_sm89_fp8_paths(self):
         for cap in ((9, 0), (12, 0), (8, 6)):
-            p = resolve_arch_profile(cap, sm_count=70, env={"SM89_FP16_ACCUM": "1"})
+            p = resolve_arch_profile(
+                cap, sm_count=70, env={"SM89_FP16_ACCUM": "1", "SM89_ROWWISE_FAST_ACCUM": "1"}
+            )
             self.assertFalse(p.sm89_fp16_accum)
+            self.assertFalse(p.sm89_rowwise_fast_accum)
 
 
 @unittest.skipUnless(
@@ -92,8 +102,19 @@ class TestSM89FP8GemmGPU(unittest.TestCase):
         self.assertGreater(cos_sc, 0.995)
 
     def test_native_sm89_rowwise_bf16_fast_accum_accuracy(self):
-        torch.manual_seed(2)
         dev = torch.device("cuda")
+        try:
+            probe = torch.zeros(16, 16, device=dev).to(torch.float8_e4m3fn)
+            torch._scaled_mm(
+                probe[:4], probe.t(),
+                scale_a=torch.ones(4, 1, device=dev),
+                scale_b=torch.ones(1, 16, device=dev),
+                out_dtype=torch.bfloat16, use_fast_accum=True,
+            )
+        except RuntimeError as exc:
+            self.skipTest(f"Rowwise BF16 FP8 _scaled_mm unsupported on this PyTorch build: {exc}")
+
+        torch.manual_seed(2)
         M, N, K = 137, 4096, 12288
         x = torch.randn(M, K, dtype=torch.bfloat16, device=dev) * 0.5
         x[:, :16] *= 15.0

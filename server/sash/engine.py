@@ -277,7 +277,7 @@ def _rowwise_fp8_supported() -> bool:
             scale_a=torch.ones(4, 1, device=DEVICE),
             scale_b=torch.ones(1, 16, device=DEVICE),
             out_dtype=DTYPE,
-            use_fast_accum=(_USE_FAST_ACCUM or _ARCH_PROFILE.is_sm89),
+            use_fast_accum=_ARCH_PROFILE.sm89_rowwise_fast_accum,
         )
         return True
     except RuntimeError:
@@ -285,9 +285,7 @@ def _rowwise_fp8_supported() -> bool:
 
 
 _ROWWISE_FP8 = _rowwise_fp8_supported() if torch.cuda.is_available() else False
-_SM89_ROWWISE_FAST_ACCUM = (
-    _ROWWISE_FP8 and _ARCH_PROFILE.is_sm89 and (not _USE_SM89_FP16_ACCUM)
-)
+_SM89_ROWWISE_FAST_ACCUM = _ROWWISE_FP8 and _ARCH_PROFILE.sm89_rowwise_fast_accum
 
 
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
@@ -337,7 +335,7 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
     if _SUPPORTS_FP8_MM:
         return torch._scaled_mm(
             x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
-            out_dtype=DTYPE, use_fast_accum=(_USE_FAST_ACCUM or _SM89_ROWWISE_FAST_ACCUM),
+            out_dtype=DTYPE, use_fast_accum=_SM89_ROWWISE_FAST_ACCUM,
         ).reshape(*shape[:-1], N)
     x_bf16 = x2d.to(DTYPE) * scale_a.to(DTYPE)
     if M <= 4:
