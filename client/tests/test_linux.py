@@ -1441,21 +1441,52 @@ class PointerConfineTests(unittest.TestCase):
 
 @unittest.skipUnless(LINUX, "Linux backend")
 class KWinFrameTests(unittest.TestCase):
-    def test_raw_bgra_reply_is_converted_to_bgr(self):
-        pixels = bytes([30, 20, 10, 255, 60, 50, 40, 255,
-                        90, 80, 70, 255, 120, 110, 100, 255])
-        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
-                    "format": ("u", 16)},)
-        frame = kwin_capture._frame_from_reply(results, pixels)
-        self.assertEqual(frame.shape, (2, 2, 3))
-        self.assertEqual(frame[0, 0].tolist(), [30, 20, 10])
-        self.assertEqual(frame[1, 1].tolist(), [120, 110, 100])
+    # Two pixels per row; each stores blue 10..40, green 50..80, red 90..120.
+    BLUE_GREEN_RED = [[[10, 50, 90], [20, 60, 100]], [[30, 70, 110], [40, 80, 120]]]
+
+    @staticmethod
+    def reply(image_format, pixels, width=2, height=2, stride=8):
+        results = ({"width": ("u", width), "height": ("u", height), "stride": ("u", stride),
+                    "format": ("u", image_format)},)
+        return kwin_capture._frame_from_reply(results, bytes(pixels))
+
+    def test_word_ordered_formats_are_bgra_in_memory(self):
+        # RGB32 / ARGB32 (Premultiplied): 0xAARRGGBB words, B G R A on little-endian CPUs.
+        pixels = [byte for row in self.BLUE_GREEN_RED for b, g, r in row for byte in (b, g, r, 255)]
+        for image_format in (4, 5, 6):
+            with self.subTest(image_format=image_format):
+                frame = self.reply(image_format, pixels)
+                self.assertEqual(frame.shape, (2, 2, 3))
+                self.assertEqual(frame.tolist(), self.BLUE_GREEN_RED)
+
+    def test_byte_ordered_formats_are_rgba_in_memory(self):
+        # RGBX8888 / RGBA8888 (Premultiplied) are R G B X on every CPU; KWin
+        # answered with RGBX8888 (16) on the Plasma 6 desktop this was tested on.
+        pixels = [byte for row in self.BLUE_GREEN_RED for b, g, r in row for byte in (r, g, b, 255)]
+        for image_format in (16, 17, 18):
+            with self.subTest(image_format=image_format):
+                frame = self.reply(image_format, pixels)
+                self.assertEqual(frame.tolist(), self.BLUE_GREEN_RED)
+
+    def test_word_ordered_formats_follow_the_cpu_byte_order(self):
+        self.assertEqual(kwin_capture._bgr_channels(5, "little"), slice(0, 3))
+        self.assertEqual(kwin_capture._bgr_channels(5, "big"), slice(3, 0, -1))
+        self.assertEqual(kwin_capture._bgr_channels(16, "big"), slice(2, None, -1))
+        argb = np.array([255, 90, 50, 10], dtype=np.uint8)  # A R G B, as big-endian stores it
+        self.assertEqual(argb[kwin_capture._bgr_channels(5, "big")].tolist(), [10, 50, 90])
+
+    def test_row_padding_is_dropped(self):
+        pixels = [10, 50, 90, 255, 0, 0, 0, 0,   # one pixel, then 4 bytes of padding
+                  20, 60, 100, 255, 0, 0, 0, 0]
+        frame = self.reply(5, pixels, width=1, stride=8)
+        self.assertEqual(frame.tolist(), [[[10, 50, 90]], [[20, 60, 100]]])
 
     def test_an_unsupported_pixel_format_is_rejected(self):
-        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
-                    "format": ("u", 17)},)
-        with self.assertRaisesRegex(RuntimeError, "Unsupported KWin pixel format"):
-            kwin_capture._frame_from_reply(results, b"\0" * 64)
+        # 22 is A2RGB30_Premultiplied: 32 bits per pixel, but 10-bit channels.
+        for image_format in (22, 26, None):
+            with self.subTest(image_format=image_format):
+                with self.assertRaisesRegex(RuntimeError, "Unsupported KWin pixel format"):
+                    self.reply(image_format, b"\0" * 64)
 
     def test_a_short_frame_is_rejected(self):
         results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
@@ -1540,6 +1571,91 @@ class KWinCaptureTests(unittest.TestCase):
         self.assertTrue(frames)
         self.assertEqual(failed, [])
         self.assertEqual(closed, [True])
+
+    def test_a_window_replaced_during_the_monitor_lookup_gets_its_own_monitor(self):
+        frames, failed, captured, looked_up = [], [], [], []
+        control = kwin_capture.KWinCapture(
+            11, store_frame=frames.append, capture_failed=failed.append,
+            capture_closed=lambda: None, stop_event=threading.Event())
+
+        def screen_for_window(window):
+            looked_up.append(window)
+            if window == 11:
+                control.set_window(12)  # e.g. the game window adopted after the countdown
+                return "DP-3"
+            return "DP-4"
+
+        def capture_screen(connection, screen):
+            captured.append(screen)
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", screen_for_window), \
+                patch.object(kwin_capture, "_capture_screen", capture_screen), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}):
+            control.start()
+            deadline = time.monotonic() + 5
+            while len(captured) < 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        self.assertEqual(failed, [])
+        self.assertEqual(looked_up[:2], [11, 12])
+        self.assertEqual(set(looked_up[1:]), {12})
+        self.assertGreaterEqual(len(captured), 3)
+        self.assertEqual(set(captured), {"DP-4"})
+
+    def run_with_monitors(self, screens, *, frames_wanted):
+        """Capture window 11 while screen_for_window answers from `screens` in turn."""
+        captured, failed = [], []
+        answers = iter(screens)
+
+        def screen_for_window(window):
+            answer = next(answers, screens[-1])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def capture_screen(connection, screen):
+            captured.append(screen)
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+
+        control = kwin_capture.KWinCapture(
+            11, store_frame=lambda frame: None, capture_failed=failed.append,
+            capture_closed=lambda: None, stop_event=threading.Event())
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", screen_for_window), \
+                patch.object(kwin_capture, "_capture_screen", capture_screen), \
+                patch.object(kwin_capture, "SCREEN_CHECK_SECONDS", 0), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}), \
+                redirect_stdout(io.StringIO()) as output:
+            control.start()
+            deadline = time.monotonic() + 5
+            while len(captured) < frames_wanted and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        return captured, failed, output.getvalue()
+
+    def test_the_capture_follows_a_window_moved_to_another_monitor(self):
+        captured, failed, output = self.run_with_monitors(["DP-3", "DP-3", "DP-4"],
+                                                          frames_wanted=4)
+        self.assertEqual(failed, [])
+        self.assertEqual(captured[:3], ["DP-3", "DP-3", "DP-4"])
+        self.assertIn("moved to monitor DP-4", output)
+
+    def test_a_failed_recheck_keeps_the_last_monitor(self):
+        # A minimized or briefly unmapped window is not a capture failure.
+        captured, failed, _ = self.run_with_monitors(
+            ["DP-3", RuntimeError("no monitor"), "DP-3"], frames_wanted=3)
+        self.assertEqual(failed, [])
+        self.assertEqual(captured[:3], ["DP-3", "DP-3", "DP-3"])
+
+    def test_the_first_lookup_failing_is_a_capture_failure(self):
+        captured, failed, _ = self.run_with_monitors([RuntimeError("no monitor")],
+                                                     frames_wanted=1)
+        self.assertEqual(captured, [])
+        self.assertEqual([str(exc) for exc in failed], ["no monitor"])
 
 
 @unittest.skipUnless(LINUX, "Linux backend")

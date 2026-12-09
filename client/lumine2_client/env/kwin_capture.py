@@ -2,11 +2,13 @@
 
 Unlike the xdg-desktop-portal path, KWin's screenshot interface does not show
 a screen-sharing dialog. The client captures the monitor that contains the
-selected game window, so starting a run needs no manual monitor selection.
+selected game window, and follows the window to another monitor, so starting a
+run needs no manual monitor selection.
 This backend is KDE-only; other desktops keep the portal or X11 path.
 """
 
 import os
+import sys
 import threading
 import time
 
@@ -25,6 +27,9 @@ ADDRESS = DBusAddress(
 FIRST_FRAME_SECONDS = 10
 DEFAULT_FPS = 8
 _MAX_FPS = 15
+# How often the capture checks which monitor the game window is on: it can be
+# moved (or go fullscreen elsewhere) during a run.
+SCREEN_CHECK_SECONDS = 1.0
 CAPTURE_OPTIONS = {"include-cursor": ("b", True)}
 
 
@@ -98,6 +103,22 @@ def screen_for_window(window):
         f"reported monitors: {candidates}")
 
 
+def _bgr_channels(image_format, byteorder=sys.byteorder):
+    """Where B, G and R sit in each 4-byte pixel of a QImage format, or None.
+
+    RGB32, ARGB32 and ARGB32_Premultiplied (4, 5, 6) store each pixel as a
+    32-bit word 0xAARRGGBB, so their bytes are B, G, R, A on little-endian
+    CPUs and A, R, G, B on big-endian ones. RGBX8888, RGBA8888 and
+    RGBA8888_Premultiplied (16, 17, 18) are byte-ordered: R, G, B, X/A on
+    every CPU. Other formats (64-bit, HDR, 10-bit channels) are not handled.
+    """
+    if image_format in (4, 5, 6):
+        return slice(0, 3) if byteorder == "little" else slice(3, 0, -1)
+    if image_format in (16, 17, 18):
+        return slice(2, None, -1)
+    return None
+
+
 def _frame_from_reply(results, data):
     """Decode a KWin ScreenShot2 raw reply into a BGR frame."""
     properties = results[0] if isinstance(results, tuple) else results
@@ -107,16 +128,15 @@ def _frame_from_reply(results, data):
     image_format = properties.get("format", (None, None))[1]
     if width <= 0 or height <= 0 or stride < width * 4:
         raise RuntimeError(f"KWin returned an invalid frame: {properties}")
-    # KWin returns 32-bit QImage formats on the tested Plasma versions.
-    # A 64-bit/HDR format would make the byte layout below wrong.
-    if image_format not in (4, 5, 6, 16) or stride % 4:
+    channels = _bgr_channels(image_format)
+    if channels is None or stride % 4:
         raise RuntimeError(
             f"Unsupported KWin pixel format {image_format!r} (stride {stride}); "
             "set CAPTURE_BACKEND=portal")
     if len(data) < stride * height:
         raise RuntimeError(f"KWin returned a short frame: {len(data)} < {stride * height}")
     pixels = np.frombuffer(data[:stride * height], dtype=np.uint8).reshape(
-        (height, stride // 4, 4))[:, :width, :3]
+        (height, stride // 4, 4))[:, :width, channels]
     return pixels.copy()
 
 
@@ -199,6 +219,7 @@ class KWinCapture:
             except ValueError:
                 pass
             period = 1 / fps
+            recheck_at = 0.0
             while not self._stop.is_set() and not self._stop_event.is_set():
                 with self._lock:
                     window = self._window
@@ -207,10 +228,25 @@ class KWinCapture:
                     self._stop.wait(0.2)
                     continue
                 try:
-                    if screen is None:
-                        screen = screen_for_window(window)
+                    if screen is None or time.monotonic() >= recheck_at:
+                        try:
+                            found = screen_for_window(window)
+                        except RuntimeError:
+                            if screen is None:
+                                raise
+                            found = screen  # e.g. minimized for a moment: keep its monitor
+                        recheck_at = time.monotonic() + SCREEN_CHECK_SECONDS
                         with self._lock:
-                            self._screen = screen
+                            if self._window != window:
+                                # set_window() replaced the window during the
+                                # lookup: neither cache nor capture the old
+                                # window's monitor for the new window.
+                                continue
+                            self._screen = found
+                        if screen is not None and found != screen:
+                            print(f"The game window moved to monitor {found}; capturing that one.",
+                                  flush=True)
+                        screen = found
                     started = time.monotonic()
                     frame = _capture_screen(connection, screen)
                 except Exception as exc:
