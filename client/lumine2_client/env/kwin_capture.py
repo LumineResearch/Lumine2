@@ -25,6 +25,7 @@ ADDRESS = DBusAddress(
 FIRST_FRAME_SECONDS = 10
 DEFAULT_FPS = 8
 _MAX_FPS = 15
+CAPTURE_OPTIONS = {"include-cursor": ("b", True)}
 
 
 def available():
@@ -141,7 +142,11 @@ def _capture_screen(connection, screen):
     thread = threading.Thread(target=reader, name="kwin-capture-reader", daemon=True)
     thread.start()
     try:
-        message = new_method_call(ADDRESS, "CaptureScreen", "sa{sv}h", (screen, {}, write_fd))
+        # The model was trained on frames that show the mouse cursor (the
+        # Windows capture and the portal embed it); without it, the model
+        # cannot see where a menu click will land.
+        message = new_method_call(ADDRESS, "CaptureScreen", "sa{sv}h",
+                                  (screen, CAPTURE_OPTIONS, write_fd))
         results = unwrap_msg(connection.send_and_get_reply(message, timeout=5))
     finally:
         os.close(write_fd)

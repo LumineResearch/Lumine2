@@ -1463,6 +1463,26 @@ class KWinFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "short frame"):
             kwin_capture._frame_from_reply(results, b"too short")
 
+    def test_frames_include_the_mouse_cursor(self):
+        # Lumine sees the cursor in its Windows and portal frames; menus are
+        # unusable without it.
+        sent = []
+
+        class Connection:
+            def send_and_get_reply(self, message, timeout):
+                screen, options, write_fd = message.body
+                sent.append((message.header.fields, screen, options))
+                os.write(write_fd, bytes([1, 2, 3, 255]))
+                return ({"width": ("u", 1), "height": ("u", 1), "stride": ("u", 4),
+                         "format": ("u", 5)},)
+
+        with patch.object(kwin_capture, "unwrap_msg", lambda reply: reply):
+            frame = kwin_capture._capture_screen(Connection(), "DP-4")
+        self.assertEqual(frame[0, 0].tolist(), [1, 2, 3])
+        (_, screen, options), = sent
+        self.assertEqual(screen, "DP-4")
+        self.assertEqual(options, {"include-cursor": ("b", True)})
+
 
 @unittest.skipUnless(LINUX, "Linux backend")
 class KWinScreenTests(unittest.TestCase):
