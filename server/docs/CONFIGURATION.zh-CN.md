@@ -589,6 +589,12 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">将 embed_<wbr>tokens 驻留在零拷贝锁页主机内存中（通过 cudaHostGetDevicePointer），可节省约 2 GB 显存且兼容 CUDA Graph。 <em>（高级）</em></td>
     </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">AMPERE_<wbr>QUANT</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">w4a16</code> | <code style="white-space: normal; overflow-wrap: anywhere;">off</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Ampere（SM80/<wbr>SM86）量化后端：auto（在 SM80/<wbr>SM86 或预量化检查点上自动启用在线 INT8，其他架构关闭）、int8（在线 W8A16 预填充 + W8A16 解码）、w4a16（INT8 + 128 组 W4A16 MLP，适用于 12 GB 显存 GPU）或 off。 <em>（高级）</em></td>
+    </tr>
   </tbody>
 </table>
 

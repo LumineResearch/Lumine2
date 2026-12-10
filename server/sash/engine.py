@@ -64,6 +64,17 @@ from sash.kernels.tp2_p2p import (
 )
 from sash.kernels.sm89_fp8_gemm import SM89_F16ACC_WEIGHT_MAX, sm89_fp8_gemm
 from sash.kernels.vit_fp8 import vit_blocks_forward_fp8
+from sash.kernels.ampere_quant import (
+    PinnedInt8Embedding,
+    embed_lookup_int8,
+    fused_rms_norm_gated_bf16,
+    int4w_bf16a_gemm,
+    int8_linear_w8a8,
+    int8w_bf16a_gemm,
+    quantize_int4_g128_gptq,
+    quantize_int8_per_channel,
+    vit_blocks_forward_int8,
+)
 
 MODEL_PATH = config.get_str("MODEL_PATH") or ""
 if not MODEL_PATH:
@@ -563,6 +574,8 @@ class _Checkpoint:
 
 
 def _embed(w, ids):
+    if getattr(w, "embed_q8", None) is not None:
+        return embed_lookup_int8(ids, w.embed_q8, w.embed_s8)
     if isinstance(w.embed, PinnedBF16Embedding):
         return embed_lookup_pinned_bf16(ids, w.embed)
     return F.embedding(ids, w.embed)
@@ -571,6 +584,15 @@ def _embed(w, ids):
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
+    p_dir = Path(path)
+    pre_quant = (p_dir / "lumine2_quant_config.json").exists() or (p_dir / "quant_config.json").exists()
+    ampere_mode = config.get_str("AMPERE_QUANT")
+    use_ampere = (ampere_mode != "off") and (
+        ampere_mode in ("int8", "w4a16") or _ARCH_PROFILE.is_sm8x or pre_quant
+    )
+    if use_ampere and tp_size != 1:
+        raise NotImplementedError("Ampere INT8/W4A16 backend currently supports single-GPU TP_SIZE=1")
+
     sd = _Checkpoint(path)
     def t(key): return sd[key].to(DTYPE).to(DEVICE)
     def q(key): return fp8_quant_w(sd[key].to(DTYPE).to(DEVICE))
@@ -589,34 +611,124 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     def q_col_shard(key):
         return fp8_quant_w(slice1(sd[key]).to(DTYPE).to(DEVICE))
 
+    def load_int8_linear(prefix: str):
+        if pre_quant and (prefix + ".qweight") in sd:
+            qw = sd[prefix + ".qweight"].to(torch.int8).to(DEVICE).contiguous()
+            sc = sd[prefix + ".scale"].to(torch.float32).view(1, -1).to(DEVICE).contiguous()
+            return qw, sc
+        if pre_quant and (prefix + ".weight_int8") in sd:
+            qw = sd[prefix + ".weight_int8"].to(torch.int8).to(DEVICE).contiguous()
+            sc = sd[prefix + ".weight_scale"].to(torch.float32).view(1, -1).to(DEVICE).contiguous()
+            return qw, sc
+        wt = sd[prefix + ".weight"].to(DTYPE).to(DEVICE)
+        qw, sc = quantize_int8_per_channel(wt)
+        del wt
+        return qw, sc.view(1, -1).contiguous()
+
+    def has_prequant_int4(prefix: str) -> bool:
+        if not pre_quant:
+            return False
+        if (prefix + ".weight_packed") in sd:
+            return True
+        if (prefix + ".qweight") in sd:
+            return sd[prefix + ".qweight"].dtype == torch.uint8
+        return False
+
+    def load_int4_linear(prefix: str):
+        if pre_quant and (prefix + ".qweight") in sd:
+            qw = sd[prefix + ".qweight"].to(torch.uint8).to(DEVICE).contiguous()
+            sc = sd[prefix + ".scale"].to(DTYPE).to(DEVICE).contiguous()
+            return qw, sc
+        if pre_quant and (prefix + ".weight_packed") in sd:
+            wp = sd[prefix + ".weight_packed"].contiguous()
+            qw = wp.view(torch.uint8).to(DEVICE).contiguous() if wp.dtype == torch.int32 else wp.to(torch.uint8).to(DEVICE).contiguous()
+            del wp
+            sc = sd[prefix + ".weight_scale"].to(DTYPE).to(DEVICE).contiguous()
+            return qw, sc
+        wt = sd[prefix + ".weight"].to(DTYPE).to(DEVICE)
+        qw, sc = quantize_int4_g128_gptq(wt, H=None)
+        del wt
+        return qw, sc
+
     w        = W()
     w.tp_rank = tp_rank
     w.tp_size = tp_size
-    if config.get_bool("PINNED_EMBED_OFFLOAD"):
-        try:
-            w.embed = PinnedBF16Embedding(sd["model.language_model.embed_tokens.weight"])
-            print(f"[sash] embed_tokens offloaded to zero-copy pinned host RAM "
-                  f"({w.embed.nbytes / 1e6:.1f} MB VRAM saved)", flush=True)
-        except Exception as exc:
-            print(f"[sash] pinned embed_tokens unavailable ({exc}); keeping on GPU", flush=True)
+    w.use_ampere_quant = use_ampere
+
+    if use_ampere:
+        emb_prefix = "model.language_model.embed_tokens"
+        use_pinned_emb = config.get_bool("PINNED_EMBED_OFFLOAD")
+        emb_target = "cpu" if use_pinned_emb else DEVICE
+        if pre_quant and (emb_prefix + ".qweight") in sd:
+            emb_q8 = sd[emb_prefix + ".qweight"].to(torch.int8).contiguous()
+            emb_s8 = sd[emb_prefix + ".scale"].reshape(-1).to(DTYPE).contiguous()
+        elif pre_quant and (emb_prefix + ".weight_int8") in sd:
+            emb_q8 = sd[emb_prefix + ".weight_int8"].to(torch.int8).contiguous()
+            emb_s8 = sd[emb_prefix + ".weight_scale"].reshape(-1).to(DTYPE).contiguous()
+        else:
+            emb_q8, emb_s8 = quantize_int8_per_channel(sd[emb_prefix + ".weight"], out_device=emb_target)
+        if use_pinned_emb:
+            try:
+                w.embed_q8 = PinnedInt8Embedding(emb_q8, emb_s8)
+                w.embed_s8 = None
+                print(
+                    f"[sash] embed_tokens (INT8) offloaded to zero-copy pinned host RAM "
+                    f"({w.embed_q8.nbytes / 1e6:.1f} MB VRAM saved)",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[sash] pinned INT8 embed_tokens unavailable ({exc}); keeping on GPU", flush=True)
+                w.embed_q8 = emb_q8.to(DEVICE)
+                w.embed_s8 = emb_s8.reshape(-1).to(DTYPE).to(DEVICE).contiguous()
+            del emb_q8, emb_s8
+        else:
+            w.embed_q8 = emb_q8.to(DEVICE)
+            w.embed_s8 = emb_s8.reshape(-1).to(DTYPE).to(DEVICE).contiguous()
+        w.embed = None
+        w.norm = t("model.language_model.norm.weight")
+        if pre_quant and "lm_head.qweight" in sd:
+            w.lm_q8 = sd["lm_head.qweight"].to(torch.int8).to(DEVICE).contiguous()
+            w.lm_s = sd["lm_head.scale"].to(torch.float32).view(1, -1).to(DEVICE).contiguous()
+        elif pre_quant and "lm_head.weight_int8" in sd:
+            w.lm_q8 = sd["lm_head.weight_int8"].to(torch.int8).to(DEVICE).contiguous()
+            w.lm_s = sd["lm_head.weight_scale"].to(torch.float32).view(1, -1).to(DEVICE).contiguous()
+        else:
+            lm_key = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
+            lm_q8, lm_s = quantize_int8_per_channel(sd[lm_key], out_device=DEVICE)
+            w.lm_q8 = lm_q8
+            w.lm_s = lm_s.view(1, -1).contiguous()
+        w.lm_fp8 = None
+        _load_draft_head(w, w.lm_q8, w.lm_s, tp_rank=tp_rank, tp_size=tp_size)
+        w.draft_lm_q8 = w.draft_lm_fp8
+        w.reason_draft_lm_q8 = w.reason_draft_lm_fp8
+    else:
+        w.embed_q8 = None
+        w.embed_s8 = None
+        if config.get_bool("PINNED_EMBED_OFFLOAD"):
+            try:
+                w.embed = PinnedBF16Embedding(sd["model.language_model.embed_tokens.weight"])
+                print(f"[sash] embed_tokens offloaded to zero-copy pinned host RAM "
+                      f"({w.embed.nbytes / 1e6:.1f} MB VRAM saved)", flush=True)
+            except Exception as exc:
+                print(f"[sash] pinned embed_tokens unavailable ({exc}); keeping on GPU", flush=True)
+                w.embed = t("model.language_model.embed_tokens.weight")
+        else:
             w.embed = t("model.language_model.embed_tokens.weight")
-    else:
-        w.embed = t("model.language_model.embed_tokens.weight")
-    w.norm   = t("model.language_model.norm.weight")
-    lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
-    # lm_head only runs on the FP32-accumulate decode GEMV path; always keep full 448.0 range.
-    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE), fp8_max=_FP8MAX)
-    if tp_size == 2:
-        v_half = VOCAB // 2
-        w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
-        w.lm_s   = lm_s_full[:, tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
-        if config.get_bool("ACTION_GRAMMAR") and config.get_bool("GRAMMAR_SPARSE_HEAD"):
-            w._lm_fp8_cpu = lm_fp8_full.cpu()
-            w._lm_s_cpu = lm_s_full.cpu()
-    else:
-        w.lm_fp8, w.lm_s = lm_fp8_full, lm_s_full
-    _load_draft_head(w, lm_fp8_full, lm_s_full, tp_rank=tp_rank, tp_size=tp_size)
-    del lm_fp8_full, lm_s_full
+        w.norm   = t("model.language_model.norm.weight")
+        lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
+        # lm_head only runs on the FP32-accumulate decode GEMV path; always keep full 448.0 range.
+        lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE), fp8_max=_FP8MAX)
+        if tp_size == 2:
+            v_half = VOCAB // 2
+            w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+            w.lm_s   = lm_s_full[:, tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
+            if config.get_bool("ACTION_GRAMMAR") and config.get_bool("GRAMMAR_SPARSE_HEAD"):
+                w._lm_fp8_cpu = lm_fp8_full.cpu()
+                w._lm_s_cpu = lm_s_full.cpu()
+        else:
+            w.lm_fp8, w.lm_s = lm_fp8_full, lm_s_full
+        _load_draft_head(w, lm_fp8_full, lm_s_full, tp_rank=tp_rank, tp_size=tp_size)
+        del lm_fp8_full, lm_s_full
 
     w.layers = []
     for i in range(N_LAYERS):
@@ -624,20 +736,54 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         lw = W()
         lw.norm1 = t(lp + "input_layernorm.weight")
         lw.norm2 = t(lp + "post_attention_layernorm.weight")
-        gate_fp8, gate_s = q_row_shard(lp + "mlp.gate_proj.weight")
-        up_fp8,   up_s   = q_row_shard(lp + "mlp.up_proj.weight")
-        lw.gateup_fp8 = torch.cat([gate_fp8, up_fp8], dim=0)
-        lw.gateup_s   = torch.cat([gate_s,   up_s  ], dim=1)
-        lw.down_fp8, lw.down_s = q_col_shard(lp + "mlp.down_proj.weight")
+        if use_ampere:
+            mlp_is_int4 = has_prequant_int4(lp + "mlp.gate_proj") or (
+                ampere_mode == "w4a16"
+                and not (pre_quant and ((lp + "mlp.gate_proj.qweight") in sd or (lp + "mlp.gate_proj.weight_int8") in sd))
+            )
+            if mlp_is_int4:
+                gate_q4, gate_s4 = load_int4_linear(lp + "mlp.gate_proj")
+                up_q4,   up_s4   = load_int4_linear(lp + "mlp.up_proj")
+                lw.gateup_q4 = torch.cat([gate_q4, up_q4], dim=0).contiguous()
+                lw.gateup_s4 = torch.cat([gate_s4, up_s4], dim=0).contiguous()
+                lw.down_q4, lw.down_s4 = load_int4_linear(lp + "mlp.down_proj")
+            else:
+                gate_q8, gate_s8 = load_int8_linear(lp + "mlp.gate_proj")
+                up_q8,   up_s8   = load_int8_linear(lp + "mlp.up_proj")
+                lw.gateup_q8 = torch.cat([gate_q8, up_q8], dim=0).contiguous()
+                lw.gateup_s8 = torch.cat([gate_s8, up_s8], dim=1).contiguous()
+                lw.down_q8, lw.down_s8 = load_int8_linear(lp + "mlp.down_proj")
+        else:
+            gate_fp8, gate_s = q_row_shard(lp + "mlp.gate_proj.weight")
+            up_fp8,   up_s   = q_row_shard(lp + "mlp.up_proj.weight")
+            lw.gateup_fp8 = torch.cat([gate_fp8, up_fp8], dim=0)
+            lw.gateup_s   = torch.cat([gate_s,   up_s  ], dim=1)
+            lw.down_fp8, lw.down_s = q_col_shard(lp + "mlp.down_proj.weight")
         if i in ATTN_LAYERS:
             ap = lp + "self_attn."
-            q_fp8, q_s = q_row_shard(ap + "q_proj.weight")
-            k_fp8, k_s = q_row_shard(ap + "k_proj.weight")
-            v_fp8, v_s = q_row_shard(ap + "v_proj.weight")
-            # Merge Q/K/V into one matmul; per-column scale_b preserves individual scales.
-            lw.qkv_fp8 = torch.cat([q_fp8, k_fp8, v_fp8], dim=0)
-            lw.qkv_s   = torch.cat([q_s,   k_s,   v_s  ], dim=1)
-            lw.o_fp8, lw.o_s = q_col_shard(ap + "o_proj.weight")
+            if use_ampere:
+                if has_prequant_int4(ap + "q_proj"):
+                    q_q4, q_s4 = load_int4_linear(ap + "q_proj")
+                    k_q4, k_s4 = load_int4_linear(ap + "k_proj")
+                    v_q4, v_s4 = load_int4_linear(ap + "v_proj")
+                    lw.qkv_q4 = torch.cat([q_q4, k_q4, v_q4], dim=0).contiguous()
+                    lw.qkv_s4 = torch.cat([q_s4, k_s4, v_s4], dim=0).contiguous()
+                    lw.o_q4, lw.o_s4 = load_int4_linear(ap + "o_proj")
+                else:
+                    q_q8, q_s8 = load_int8_linear(ap + "q_proj")
+                    k_q8, k_s8 = load_int8_linear(ap + "k_proj")
+                    v_q8, v_s8 = load_int8_linear(ap + "v_proj")
+                    lw.qkv_q8 = torch.cat([q_q8, k_q8, v_q8], dim=0).contiguous()
+                    lw.qkv_s8 = torch.cat([q_s8, k_s8, v_s8], dim=1).contiguous()
+                    lw.o_q8, lw.o_s8 = load_int8_linear(ap + "o_proj")
+            else:
+                q_fp8, q_s = q_row_shard(ap + "q_proj.weight")
+                k_fp8, k_s = q_row_shard(ap + "k_proj.weight")
+                v_fp8, v_s = q_row_shard(ap + "v_proj.weight")
+                # Merge Q/K/V into one matmul; per-column scale_b preserves individual scales.
+                lw.qkv_fp8 = torch.cat([q_fp8, k_fp8, v_fp8], dim=0)
+                lw.qkv_s   = torch.cat([q_s,   k_s,   v_s  ], dim=1)
+                lw.o_fp8, lw.o_s = q_col_shard(ap + "o_proj.weight")
             lw.qn = t(ap + "q_norm.weight")
             lw.kn = t(ap + "k_norm.weight")
         else:
@@ -648,42 +794,87 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
             lw.A_log    = slice0(sd[dp + "A_log"]).to(DTYPE).to(DEVICE)
             lw.dt       = slice0(sd[dp + "dt_bias"]).to(DTYPE).to(DEVICE)
             lw.normw    = t(dp + "norm.weight")
-            qkv_sharded = shard_gdn_qkv(
-                sd[dp + "in_proj_qkv.weight"], DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
-            )
-            qkv_fp8, qkv_s = fp8_quant_w(qkv_sharded.to(DTYPE).to(DEVICE))
-            z_fp8,   z_s   = q_row_shard(dp + "in_proj_z.weight")
-            b_fp8,   b_s   = q_row_shard(dp + "in_proj_b.weight")
-            a_fp8,   a_s   = q_row_shard(dp + "in_proj_a.weight")
-            lw.in_fp8 = torch.cat([qkv_fp8, z_fp8, b_fp8, a_fp8], dim=0)
-            lw.in_s   = torch.cat([qkv_s,   z_s,   b_s,   a_s  ], dim=1)
-            lw.in_split = (qkv_fp8.shape[0], z_fp8.shape[0], b_fp8.shape[0])
-            lw.out_fp8, lw.out_s  = q_col_shard(dp + "out_proj.weight")
+            if use_ampere:
+                if has_prequant_int4(dp + "in_proj_qkv"):
+                    qkv_q4, qkv_s4 = load_int4_linear(dp + "in_proj_qkv")
+                    z_q4,   z_s4   = load_int4_linear(dp + "in_proj_z")
+                    b_bf16 = t(dp + "in_proj_b.weight")
+                    a_bf16 = t(dp + "in_proj_a.weight")
+                    lw.in_qkvz_q4 = torch.cat([qkv_q4, z_q4], dim=0).contiguous()
+                    lw.in_qkvz_s4 = torch.cat([qkv_s4, z_s4], dim=0).contiguous()
+                    lw.in_ba_bf16 = torch.cat([b_bf16, a_bf16], dim=0).contiguous()
+                    lw.in_split = (qkv_q4.shape[0], z_q4.shape[0], b_bf16.shape[0])
+                    lw.out_q4, lw.out_s4 = load_int4_linear(dp + "out_proj")
+                else:
+                    qkv_q8, qkv_s8 = load_int8_linear(dp + "in_proj_qkv")
+                    z_q8,   z_s8   = load_int8_linear(dp + "in_proj_z")
+                    b_q8,   b_s8   = load_int8_linear(dp + "in_proj_b")
+                    a_q8,   a_s8   = load_int8_linear(dp + "in_proj_a")
+                    lw.in_q8 = torch.cat([qkv_q8, z_q8, b_q8, a_q8], dim=0).contiguous()
+                    lw.in_s8 = torch.cat([qkv_s8, z_s8, b_s8, a_s8], dim=1).contiguous()
+                    lw.in_split = (qkv_q8.shape[0], z_q8.shape[0], b_q8.shape[0])
+                    lw.out_q8, lw.out_s8 = load_int8_linear(dp + "out_proj")
+            else:
+                qkv_sharded = shard_gdn_qkv(
+                    sd[dp + "in_proj_qkv.weight"], DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
+                )
+                qkv_fp8, qkv_s = fp8_quant_w(qkv_sharded.to(DTYPE).to(DEVICE))
+                z_fp8,   z_s   = q_row_shard(dp + "in_proj_z.weight")
+                b_fp8,   b_s   = q_row_shard(dp + "in_proj_b.weight")
+                a_fp8,   a_s   = q_row_shard(dp + "in_proj_a.weight")
+                lw.in_fp8 = torch.cat([qkv_fp8, z_fp8, b_fp8, a_fp8], dim=0)
+                lw.in_s   = torch.cat([qkv_s,   z_s,   b_s,   a_s  ], dim=1)
+                lw.in_split = (qkv_fp8.shape[0], z_fp8.shape[0], b_fp8.shape[0])
+                lw.out_fp8, lw.out_s  = q_col_shard(dp + "out_proj.weight")
         w.layers.append(lw)
 
-    # MTP head (FP8 projections, BF16 norms; attn & MLP sharded identically to trunk)
+    w.ampere_quant_backend = (
+        ("w4a16" if any(
+            getattr(lw, "gateup_q4", None) is not None
+            or getattr(lw, "qkv_q4", None) is not None
+            or getattr(lw, "in_qkvz_q4", None) is not None
+            for lw in w.layers
+        ) else "int8")
+        if use_ampere else "off"
+    )
+
+    # MTP head (FP8/INT8 projections, BF16 norms; attn & MLP sharded identically to trunk)
     mp = "mtp."
     ap = mp + "layers.0.self_attn."
     w.mtp = W()
     w.mtp.pre_fc_norm_h      = t(mp + "pre_fc_norm_hidden.weight")
     w.mtp.pre_fc_norm_e      = t(mp + "pre_fc_norm_embedding.weight")
-    w.mtp.fc_fp8, w.mtp.fc_s = q(mp + "fc.weight")
     w.mtp.norm1              = t(mp + "layers.0.input_layernorm.weight")
     w.mtp.norm2              = t(mp + "layers.0.post_attention_layernorm.weight")
-    mq_fp8, mq_s = q_row_shard(ap + "q_proj.weight")
-    mk_fp8, mk_s = q_row_shard(ap + "k_proj.weight")
-    mv_fp8, mv_s = q_row_shard(ap + "v_proj.weight")
-    w.mtp.qkv_fp8 = torch.cat([mq_fp8, mk_fp8, mv_fp8], dim=0)
-    w.mtp.qkv_s   = torch.cat([mq_s,   mk_s,   mv_s  ], dim=1)
-    w.mtp.o_fp8, w.mtp.o_s  = q_col_shard(ap + "o_proj.weight")
     w.mtp.qn                 = t(ap + "q_norm.weight")
     w.mtp.kn                 = t(ap + "k_norm.weight")
-    mgate_fp8, mgate_s = q_row_shard(mp + "layers.0.mlp.gate_proj.weight")
-    mup_fp8,   mup_s   = q_row_shard(mp + "layers.0.mlp.up_proj.weight")
-    w.mtp.gateup_fp8 = torch.cat([mgate_fp8, mup_fp8], dim=0)
-    w.mtp.gateup_s   = torch.cat([mgate_s,   mup_s  ], dim=1)
-    w.mtp.down_fp8, w.mtp.down_s = q_col_shard(mp + "layers.0.mlp.down_proj.weight")
     w.mtp.norm               = t(mp + "norm.weight")
+    if use_ampere:
+        w.mtp.fc_q8, w.mtp.fc_s8 = load_int8_linear(mp + "fc")
+        mq_q8, mq_s8 = load_int8_linear(ap + "q_proj")
+        mk_q8, mk_s8 = load_int8_linear(ap + "k_proj")
+        mv_q8, mv_s8 = load_int8_linear(ap + "v_proj")
+        w.mtp.qkv_q8 = torch.cat([mq_q8, mk_q8, mv_q8], dim=0).contiguous()
+        w.mtp.qkv_s8 = torch.cat([mq_s8, mk_s8, mv_s8], dim=1).contiguous()
+        w.mtp.o_q8, w.mtp.o_s8 = load_int8_linear(ap + "o_proj")
+        mgate_q8, mgate_s8 = load_int8_linear(mp + "layers.0.mlp.gate_proj")
+        mup_q8,   mup_s8   = load_int8_linear(mp + "layers.0.mlp.up_proj")
+        w.mtp.gateup_q8 = torch.cat([mgate_q8, mup_q8], dim=0).contiguous()
+        w.mtp.gateup_s8 = torch.cat([mgate_s8, mup_s8], dim=1).contiguous()
+        w.mtp.down_q8, w.mtp.down_s8 = load_int8_linear(mp + "layers.0.mlp.down_proj")
+    else:
+        w.mtp.fc_fp8, w.mtp.fc_s = q(mp + "fc.weight")
+        mq_fp8, mq_s = q_row_shard(ap + "q_proj.weight")
+        mk_fp8, mk_s = q_row_shard(ap + "k_proj.weight")
+        mv_fp8, mv_s = q_row_shard(ap + "v_proj.weight")
+        w.mtp.qkv_fp8 = torch.cat([mq_fp8, mk_fp8, mv_fp8], dim=0)
+        w.mtp.qkv_s   = torch.cat([mq_s,   mk_s,   mv_s  ], dim=1)
+        w.mtp.o_fp8, w.mtp.o_s  = q_col_shard(ap + "o_proj.weight")
+        mgate_fp8, mgate_s = q_row_shard(mp + "layers.0.mlp.gate_proj.weight")
+        mup_fp8,   mup_s   = q_row_shard(mp + "layers.0.mlp.up_proj.weight")
+        w.mtp.gateup_fp8 = torch.cat([mgate_fp8, mup_fp8], dim=0)
+        w.mtp.gateup_s   = torch.cat([mgate_s,   mup_s  ], dim=1)
+        w.mtp.down_fp8, w.mtp.down_s = q_col_shard(mp + "layers.0.mlp.down_proj.weight")
 
     # ── ViT weights (present when model has a vision encoder) ────────────────
     vp = "model.visual."
@@ -692,6 +883,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         with open(Path(path) / "config.json", encoding="utf-8") as _f:
             vcfg = json.load(_f).get("vision_config", {})
         w.vit        = W()
+        w.vit.use_ampere_quant = use_ampere
         w.vit.hidden = vcfg["hidden_size"]        # 768 (0.8B) or 1152 (9B)
         w.vit.heads  = vcfg["num_heads"]          # 12 or 16
         w.vit.depth  = vcfg["depth"]              # 12 or 27
@@ -707,14 +899,25 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         vit_hd = w.vit.hidden // w.vit.heads
         w.vit.patch_w = sd[vp+"patch_embed.proj.weight"].to(DTYPE).to(DEVICE).flatten(1)  # [hidden, 3*T*P*P]
         w.vit.patch_b = sd[vp+"patch_embed.proj.bias"].to(DTYPE).to(DEVICE)
-        w.vit.pos_emb = sd[vp+"pos_embed.weight"].to(DTYPE).to(DEVICE)   # [2304, hidden]
+        if pre_quant and (vp + "pos_embed.qweight") in sd:
+            w.vit.pos_emb = (
+                sd[vp + "pos_embed.qweight"].to(DTYPE).to(DEVICE)
+                * sd[vp + "pos_embed.scale"].to(DTYPE).to(DEVICE).unsqueeze(-1)
+            ).contiguous()
+        else:
+            w.vit.pos_emb = sd[vp+"pos_embed.weight"].to(DTYPE).to(DEVICE)   # [2304, hidden]
         w.vit.blocks  = []
         qt = fp8_quant_w_tensor
         for i in range(w.vit.depth):
             bp = vp + f"blocks.{i}."; vb = W()
             vb.n1w = t(bp+"norm1.weight"); vb.n1b = t(bp+"norm1.bias")
             vb.n2w = t(bp+"norm2.weight"); vb.n2b = t(bp+"norm2.bias")
-            if shard_vit:
+            if use_ampere:
+                vb.qkv_q8, vb.qkv_s8 = load_int8_linear(bp + "attn.qkv"); vb.qkv_b = t(bp + "attn.qkv.bias")
+                vb.proj_q8, vb.proj_s8 = load_int8_linear(bp + "attn.proj"); vb.proj_b = t(bp + "attn.proj.bias")
+                vb.fc1_q8, vb.fc1_s8 = load_int8_linear(bp + "mlp.linear_fc1"); vb.fc1_b = t(bp + "mlp.linear_fc1.bias")
+                vb.fc2_q8, vb.fc2_s8 = load_int8_linear(bp + "mlp.linear_fc2"); vb.fc2_b = t(bp + "mlp.linear_fc2.bias")
+            elif shard_vit:
                 qkv_w = shard_vit_qkv(sd[bp+"attn.qkv.weight"], w.vit.heads, vit_hd, tp_rank, tp_size)
                 qkv_b = shard_vit_qkv(sd[bp+"attn.qkv.bias"], w.vit.heads, vit_hd, tp_rank, tp_size)
                 proj_w = slice1(sd[bp+"attn.proj.weight"])
@@ -734,14 +937,19 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
                 vb.proj_fp8, vb.proj_s = qt(sd[bp+"attn.proj.weight"].to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
                 vb.fc1_fp8, vb.fc1_s = qt(sd[bp+"mlp.linear_fc1.weight"].to(DEVICE)); vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
                 vb.fc2_fp8, vb.fc2_s = qt(sd[bp+"mlp.linear_fc2.weight"].to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
-            pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
-            if pad_k > vb.fc2_fp8.shape[1]:
-                vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
+            if not use_ampere:
+                pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
+                if pad_k > vb.fc2_fp8.shape[1]:
+                    vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
             w.vit.blocks.append(vb)
         mp2 = vp + "merger."
         w.vit.mn_w   = t(mp2+"norm.weight");           w.vit.mn_b   = t(mp2+"norm.bias")
-        w.vit.mfc1_fp8, w.vit.mfc1_s = qt(sd[mp2+"linear_fc1.weight"].to(DEVICE)); w.vit.mfc1_b = t(mp2+"linear_fc1.bias")
-        w.vit.mfc2_fp8, w.vit.mfc2_s = qt(sd[mp2+"linear_fc2.weight"].to(DEVICE)); w.vit.mfc2_b = t(mp2+"linear_fc2.bias")
+        if use_ampere:
+            w.vit.mfc1_q8, w.vit.mfc1_s8 = load_int8_linear(mp2 + "linear_fc1"); w.vit.mfc1_b = t(mp2 + "linear_fc1.bias")
+            w.vit.mfc2_q8, w.vit.mfc2_s8 = load_int8_linear(mp2 + "linear_fc2"); w.vit.mfc2_b = t(mp2 + "linear_fc2.bias")
+        else:
+            w.vit.mfc1_fp8, w.vit.mfc1_s = qt(sd[mp2+"linear_fc1.weight"].to(DEVICE)); w.vit.mfc1_b = t(mp2+"linear_fc1.bias")
+            w.vit.mfc2_fp8, w.vit.mfc2_s = qt(sd[mp2+"linear_fc2.weight"].to(DEVICE)); w.vit.mfc2_b = t(mp2+"linear_fc2.bias")
     else:
         w.vit = None
 
@@ -767,10 +975,16 @@ class Req:
         self.rope_pos = 0
 
 # ── prefill helpers ───────────────────────────────────────────────────────────
-def attn_prefill(h_fp8, sa, lw, ex, i, rope_cos, rope_sin, kv_start, return_scaled: bool = False):
+def attn_prefill(h_in, sa, lw, ex, i, rope_cos, rope_sin, kv_start, return_scaled: bool = False):
     """kv_start: host-side cache offset for this chunk (== req.pos, prefill is eager)."""
-    B, T, _ = h_fp8.shape
-    qkv = fp8_linear(h_fp8, sa, lw.qkv_fp8, lw.qkv_s)
+    B, T, _ = h_in.shape
+    ampere = getattr(ex.w, "use_ampere_quant", False)
+    if ampere:
+        qkv = (int4w_bf16a_gemm(h_in, lw.qkv_q4, lw.qkv_s4)
+               if getattr(lw, "qkv_q4", None) is not None
+               else int8_linear_w8a8(h_in, lw.qkv_q8, lw.qkv_s8))
+    else:
+        qkv = fp8_linear(h_in, sa, lw.qkv_fp8, lw.qkv_s)
     v   = qkv[..., (LOCAL_Q_HEADS * 2 + LOCAL_KV_HEADS) * HEAD_DIM:].view(B, T, LOCAL_KV_HEADS, HEAD_DIM)
     ROT_HALF = ROT_DIMS // 2
     q, k, gate = fused_qk_norm_rope_prefill(
@@ -781,16 +995,28 @@ def attn_prefill(h_fp8, sa, lw, ex, i, rope_cos, rope_sin, kv_start, return_scal
     q4 = q.view(B, T, LOCAL_Q_HEADS, HEAD_DIM)
     k4 = k.view(B, T, LOCAL_KV_HEADS, HEAD_DIM)
     out = ex.kv_backend.prefill_attn(ex, i, q4, k4, v, kv_start)
+    if ampere:
+        gate_out = fused_sigmoid_mul_bf16(out.reshape(B, T, -1), gate.view(B, T, -1))
+        if getattr(lw, "o_q4", None) is not None:
+            return int4w_bf16a_gemm(gate_out, lw.o_q4, lw.o_s4)
+        return int8_linear_w8a8(gate_out, lw.o_q8, lw.o_s8)
     out_fp8, sa2 = fused_sigmoid_mul_fp8(out.reshape(B, T, -1), gate.view(B, T, -1))
     return _fp8_linear_or_raw(out_fp8, sa2, lw.o_fp8, lw.o_s, raw_ok=return_scaled)
 
-def dn_prefill(h_fp8, sa, lw, ex, i, return_scaled: bool = False):
-    B, T, _ = h_fp8.shape
+def dn_prefill(h_in, sa, lw, ex, i, return_scaled: bool = False):
+    B, T, _ = h_in.shape
     qk_inner = LOCAL_DN_KEY_HEADS * DN_DIM
     v_inner  = LOCAL_DN_VAL_HEADS * DN_DIM
-    out = fp8_linear(h_fp8, sa, lw.in_fp8, lw.in_s)
+    ampere = getattr(ex.w, "use_ampere_quant", False)
     iqkv, iz, ib = lw.in_split
-    qkv, z, b, a = out.split([iqkv, iz, ib, ib], dim=-1)
+    if ampere and getattr(lw, "in_qkvz_q4", None) is not None:
+        qkvz = int4w_bf16a_gemm(h_in, lw.in_qkvz_q4, lw.in_qkvz_s4)
+        ba = F.linear(h_in, lw.in_ba_bf16)
+        qkv, z = qkvz.split([iqkv, iz], dim=-1)
+        b, a = ba.split([ib, ib], dim=-1)
+    else:
+        out = int8_linear_w8a8(h_in, lw.in_q8, lw.in_s8) if ampere else fp8_linear(h_in, sa, lw.in_fp8, lw.in_s)
+        qkv, z, b, a = out.split([iqkv, iz, ib, ib], dim=-1)
     conv, rec_in, *_ = ex.dn[i]
     qkv_t    = qkv.transpose(1, 2)
     qkv_conv = causal_conv1d_fn(qkv_t, lw.conv_w, bias=None, activation="silu",
@@ -818,6 +1044,12 @@ def dn_prefill(h_fp8, sa, lw, ex, i, return_scaled: bool = False):
                                         output_final_state=True, initial_state=rec_in)
     rec_in.copy_(state)
     z4d   = z.view(B, T, LOCAL_DN_VAL_HEADS, DN_DIM)
+    if ampere:
+        gated = fused_rms_norm_gated_bf16(out.reshape(B * T, LOCAL_DN_VAL_HEADS, DN_DIM),
+                                          z4d.reshape(B * T, LOCAL_DN_VAL_HEADS, DN_DIM), lw.normw)
+        if getattr(lw, "out_q4", None) is not None:
+            return int4w_bf16a_gemm(gated.view(B, T, v_inner), lw.out_q4, lw.out_s4)
+        return int8_linear_w8a8(gated.view(B, T, v_inner), lw.out_q8, lw.out_s8)
     gated_fp8, sa2 = fused_rms_norm_gated_fp8(out.reshape(B * T, LOCAL_DN_VAL_HEADS, DN_DIM),
                                                z4d.reshape(B * T, LOCAL_DN_VAL_HEADS, DN_DIM), lw.normw)
     return _fp8_linear_or_raw(gated_fp8.view(B, T, v_inner), sa2, lw.out_fp8, lw.out_s, raw_ok=return_scaled)
@@ -826,6 +1058,23 @@ def _layer_prefill_step(x, prev_down, prev_sa, prev_sb, lw, ex, i, rope_cos, rop
     B, T, D = x.shape
     M = B * T
     tp_ctx = getattr(ex, "tp_ctx", None)
+    if getattr(ex.w, "use_ampere_quant", False):
+        if prev_down is None:
+            h = gemma_rms_norm(x, lw.norm1)
+        else:
+            h = fused_add_gemma_rms_norm(x, prev_down, lw.norm1)
+        h_res = (attn_prefill(h, None, lw, ex, i, rope_cos, rope_sin, kv_start, return_scaled=False)
+                 if i in ATTN_LAYERS else dn_prefill(h, None, lw, ex, i, return_scaled=False))
+        h2 = fused_add_gemma_rms_norm(x, h_res, lw.norm2)
+        if getattr(lw, "gateup_q4", None) is not None:
+            gate, up = int4w_bf16a_gemm(h2, lw.gateup_q4, lw.gateup_s4).chunk(2, dim=-1)
+            act = fused_silu_mul_bf16(gate, up)
+            down = int4w_bf16a_gemm(act, lw.down_q4, lw.down_s4)
+        else:
+            gate, up = int8_linear_w8a8(h2, lw.gateup_q8, lw.gateup_s8).chunk(2, dim=-1)
+            act = fused_silu_mul_bf16(gate, up)
+            down = int8_linear_w8a8(act, lw.down_q8, lw.down_s8)
+        return (down, None, None) if defer_down else (x + down)
     if prev_down is None:
         h_fp8, sa = fused_rms_norm_fp8(x, lw.norm1)
     elif prev_sa is not None:
@@ -908,10 +1157,15 @@ def _populate_mtp_prefill_chunk(ex, e_tail, x_tail, rc_tail, rs_tail, max_tokens
         [gemma_rms_norm(e_in, mtp.pre_fc_norm_e), gemma_rms_norm(h_in, mtp.pre_fc_norm_h)],
         dim=-1,
     )
-    cat_fp8, sa0 = fp8_quant_act(cat)
-    h_fc = fp8_linear(cat_fp8, sa0, mtp.fc_fp8, mtp.fc_s)
-    h_n1_fp8, sa1 = fused_rms_norm_fp8(h_fc, mtp.norm1)
-    qkv = fp8_linear(h_n1_fp8, sa1, mtp.qkv_fp8, mtp.qkv_s)
+    if getattr(w, "use_ampere_quant", False):
+        h_fc = int8_linear_w8a8(cat, mtp.fc_q8, mtp.fc_s8)
+        h_n1 = gemma_rms_norm(h_fc, mtp.norm1)
+        qkv = int8_linear_w8a8(h_n1, mtp.qkv_q8, mtp.qkv_s8)
+    else:
+        cat_fp8, sa0 = fp8_quant_act(cat)
+        h_fc = fp8_linear(cat_fp8, sa0, mtp.fc_fp8, mtp.fc_s)
+        h_n1_fp8, sa1 = fused_rms_norm_fp8(h_fc, mtp.norm1)
+        qkv = fp8_linear(h_n1_fp8, sa1, mtp.qkv_fp8, mtp.qkv_s)
     v = qkv[..., (LOCAL_Q_HEADS * 2 + LOCAL_KV_HEADS) * HEAD_DIM :].view(1, M, LOCAL_KV_HEADS, HEAD_DIM)
     _, k = fused_qk_norm_rope(qkv, mtp.qn, mtp.kn, c_in, s_in, Q_HEADS=LOCAL_Q_HEADS, KV_HEADS=LOCAL_KV_HEADS)
     ex.mtp_kc[:, cur : cur + M].copy_(k.view(1, M, LOCAL_KV_HEADS, HEAD_DIM))
@@ -1027,12 +1281,20 @@ def _prefill(input_ids, ex, req, pixel_values=None, grid_thw=None):
             return hidden_last, full
         tp_ctx.gather_vocab_half_bf16(half, 1, v_half)
         return hidden_last, None
+    if getattr(ex.w, "use_ampere_quant", False):
+        return hidden_last, int8w_bf16a_gemm(hidden_last, ex.w.lm_q8, ex.w.lm_s)
     return hidden_last, fp8w_bf16a_gemm(hidden_last, ex.w.lm_fp8, ex.w.lm_s)  # [B, 1, VOCAB]
 
 # ── decode helpers ────────────────────────────────────────────────────────────
 def attn_decode(h, lw, ex, i, cos, sin):
     B, T, _ = h.shape
-    qkv  = fp8w_bf16a_gemm(h, lw.qkv_fp8, lw.qkv_s)
+    ampere = getattr(ex.w, "use_ampere_quant", False)
+    if ampere:
+        qkv = (int4w_bf16a_gemm(h, lw.qkv_q4, lw.qkv_s4)
+               if getattr(lw, "qkv_q4", None) is not None
+               else int8w_bf16a_gemm(h, lw.qkv_q8, lw.qkv_s8))
+    else:
+        qkv  = fp8w_bf16a_gemm(h, lw.qkv_fp8, lw.qkv_s)
     gate = qkv[..., :LOCAL_Q_HEADS*2*HEAD_DIM].view(B*T, LOCAL_Q_HEADS, 2*HEAD_DIM)[..., HEAD_DIM:].reshape(B, T, -1)
     v    = qkv[..., (LOCAL_Q_HEADS*2 + LOCAL_KV_HEADS)*HEAD_DIM:].view(B, T, LOCAL_KV_HEADS, HEAD_DIM)
     q, k = fused_qk_norm_rope(qkv, lw.qn, lw.kn, cos, sin,
@@ -1041,7 +1303,12 @@ def attn_decode(h, lw, ex, i, cos, sin):
     k4 = k.view(B, T, LOCAL_KV_HEADS, HEAD_DIM)
     out = ex.kv_backend.decode_attn(ex, i, q4, k4, v, ex.kv_seq)
     gate_out = fused_sigmoid_mul_bf16(out.reshape(B, T, -1), gate)
-    res = fp8w_bf16a_gemm(gate_out, lw.o_fp8, lw.o_s)
+    if ampere:
+        res = (int4w_bf16a_gemm(gate_out, lw.o_q4, lw.o_s4)
+               if getattr(lw, "o_q4", None) is not None
+               else int8w_bf16a_gemm(gate_out, lw.o_q8, lw.o_s8))
+    else:
+        res = fp8w_bf16a_gemm(gate_out, lw.o_fp8, lw.o_s)
     if getattr(ex, "tp_ctx", None) is not None:
         ex.tp_ctx.allreduce_bf16_(res, channel="decode")
     return res
@@ -1054,9 +1321,16 @@ def dn_decode_spec_t4(h, lw, ex, i):
     qk_inner = LOCAL_DN_KEY_HEADS * DN_DIM
     v_inner = LOCAL_DN_VAL_HEADS * DN_DIM
     conv, rec_in, _, _, _, _, mid0, mid1, mid2 = ex.dn[i]
-    out = fp8w_bf16a_gemm(h, lw.in_fp8, lw.in_s)
+    ampere = getattr(ex.w, "use_ampere_quant", False)
     iqkv, iz, ib = lw.in_split
-    qkv, z, b, a = out.split([iqkv, iz, ib, ib], dim=-1)
+    if ampere and getattr(lw, "in_qkvz_q4", None) is not None:
+        qkvz = int4w_bf16a_gemm(h, lw.in_qkvz_q4, lw.in_qkvz_s4)
+        ba = F.linear(h, lw.in_ba_bf16)
+        qkv, z = qkvz.split([iqkv, iz], dim=-1)
+        b, a = ba.split([ib, ib], dim=-1)
+    else:
+        out = int8w_bf16a_gemm(h, lw.in_q8, lw.in_s8) if ampere else fp8w_bf16a_gemm(h, lw.in_fp8, lw.in_s)
+        qkv, z, b, a = out.split([iqkv, iz, ib, ib], dim=-1)
     qkv_all = causal_conv1d_t4(qkv, conv, mid0, mid1, mid2, lw.conv_w)
     q = qkv_all[..., :qk_inner].view(B, 4, LOCAL_DN_KEY_HEADS, DN_DIM)
     k = qkv_all[..., qk_inner:2*qk_inner].view(B, 4, LOCAL_DN_KEY_HEADS, DN_DIM)
@@ -1068,7 +1342,12 @@ def dn_decode_spec_t4(h, lw, ex, i):
         ex.dn[i][3] = rec1
         ex.dn[i][4] = rec2
     gated = gdn_norm4_contiguous(out4, z, lw.normw)
-    res = fp8w_bf16a_gemm(gated.view(B, 4, v_inner), lw.out_fp8, lw.out_s)
+    if ampere:
+        res = (int4w_bf16a_gemm(gated.view(B, 4, v_inner), lw.out_q4, lw.out_s4)
+               if getattr(lw, "out_q4", None) is not None
+               else int8w_bf16a_gemm(gated.view(B, 4, v_inner), lw.out_q8, lw.out_s8))
+    else:
+        res = fp8w_bf16a_gemm(gated.view(B, 4, v_inner), lw.out_fp8, lw.out_s)
     if getattr(ex, "tp_ctx", None) is not None:
         ex.tp_ctx.allreduce_bf16_(res, channel="decode")
     return res
@@ -1085,9 +1364,19 @@ def layer_decode(x, prev_down, lw, ex, i, cos, sin):
     else:
         h = dn_decode_spec_t4(h, lw, ex, i)
     h2 = fused_add_gemma_rms_norm(x, h, lw.norm2)
-    gate, up = fp8w_bf16a_gemm(h2, lw.gateup_fp8, lw.gateup_s).chunk(2, dim=-1)
-    act = fused_silu_mul_bf16(gate, up)
-    down = fp8w_bf16a_gemm(act, lw.down_fp8, lw.down_s)
+    if getattr(ex.w, "use_ampere_quant", False):
+        if getattr(lw, "gateup_q4", None) is not None:
+            gate, up = int4w_bf16a_gemm(h2, lw.gateup_q4, lw.gateup_s4).chunk(2, dim=-1)
+            act = fused_silu_mul_bf16(gate, up)
+            down = int4w_bf16a_gemm(act, lw.down_q4, lw.down_s4)
+        else:
+            gate, up = int8w_bf16a_gemm(h2, lw.gateup_q8, lw.gateup_s8).chunk(2, dim=-1)
+            act = fused_silu_mul_bf16(gate, up)
+            down = int8w_bf16a_gemm(act, lw.down_q8, lw.down_s8)
+    else:
+        gate, up = fp8w_bf16a_gemm(h2, lw.gateup_fp8, lw.gateup_s).chunk(2, dim=-1)
+        act = fused_silu_mul_bf16(gate, up)
+        down = fp8w_bf16a_gemm(act, lw.down_fp8, lw.down_s)
     if getattr(ex, "tp_ctx", None) is not None:
         ex.tp_ctx.allreduce_bf16_(down, channel="decode")
     return x, down  # return down un-added
@@ -1158,7 +1447,8 @@ def decode_trunk_forward(x, w, ex, cos, sin):
 def _mtp_attn(h, ex, cos, sin):
     B, T, _ = h.shape
     w    = ex.w
-    qkv  = fp8w_bf16a_gemm(h, w.mtp.qkv_fp8, w.mtp.qkv_s)
+    ampere = getattr(w, "use_ampere_quant", False)
+    qkv  = int8w_bf16a_gemm(h, w.mtp.qkv_q8, w.mtp.qkv_s8) if ampere else fp8w_bf16a_gemm(h, w.mtp.qkv_fp8, w.mtp.qkv_s)
     gate = qkv[..., :LOCAL_Q_HEADS*2*HEAD_DIM].view(B*T, LOCAL_Q_HEADS, 2*HEAD_DIM)[..., HEAD_DIM:].reshape(B, T, -1)
     v    = qkv[..., (LOCAL_Q_HEADS*2 + LOCAL_KV_HEADS)*HEAD_DIM:].view(B, T, LOCAL_KV_HEADS, HEAD_DIM)
     q, k = fused_qk_norm_rope(qkv, w.mtp.qn, w.mtp.kn, cos, sin,
@@ -1169,7 +1459,7 @@ def _mtp_attn(h, ex, cos, sin):
                                   cache_seqlens=ex.mtp_seq, causal=True)
     ex.mtp_seq += T
     gate_out = fused_sigmoid_mul_bf16(out.reshape(B, T, -1), gate)
-    res = fp8w_bf16a_gemm(gate_out, w.mtp.o_fp8, w.mtp.o_s)
+    res = int8w_bf16a_gemm(gate_out, w.mtp.o_q8, w.mtp.o_s8) if ampere else fp8w_bf16a_gemm(gate_out, w.mtp.o_fp8, w.mtp.o_s)
     if getattr(ex, "tp_ctx", None) is not None:
         ex.tp_ctx.allreduce_bf16_(res, channel="mtp")
     return res
@@ -1177,14 +1467,22 @@ def _mtp_attn(h, ex, cos, sin):
 def _mtp_body(h, ex, cos, sin):
     w = ex.w
     tp_ctx = getattr(ex, "tp_ctx", None)
+    ampere = getattr(w, "use_ampere_quant", False)
     h_n = gemma_rms_norm(h, w.mtp.norm1)
     attn_out = _mtp_attn(h_n, ex, cos, sin)
     h_n2 = fused_add_gemma_rms_norm(h, attn_out, w.mtp.norm2)
-    gate, up = fp8w_bf16a_gemm(h_n2, w.mtp.gateup_fp8, w.mtp.gateup_s).chunk(2, dim=-1)
-    mtp_down = fp8w_bf16a_gemm(fused_silu_mul_bf16(gate, up), w.mtp.down_fp8, w.mtp.down_s)
+    if ampere:
+        gate, up = int8w_bf16a_gemm(h_n2, w.mtp.gateup_q8, w.mtp.gateup_s8).chunk(2, dim=-1)
+        mtp_down = int8w_bf16a_gemm(fused_silu_mul_bf16(gate, up), w.mtp.down_q8, w.mtp.down_s8)
+    else:
+        gate, up = fp8w_bf16a_gemm(h_n2, w.mtp.gateup_fp8, w.mtp.gateup_s).chunk(2, dim=-1)
+        mtp_down = fp8w_bf16a_gemm(fused_silu_mul_bf16(gate, up), w.mtp.down_fp8, w.mtp.down_s)
     if tp_ctx is not None:
         tp_ctx.allreduce_bf16_(mtp_down, channel="mtp")
     act = fused_add_gemma_rms_norm(h, mtp_down, w.mtp.norm)
+    lm_w = w.lm_q8 if ampere else w.lm_fp8
+    draft_w = w.draft_lm_q8 if ampere else w.draft_lm_fp8
+    reason_w = getattr(w, "reason_draft_lm_q8", None) if ampere else getattr(w, "reason_draft_lm_fp8", None)
     if PHASE_ADAPTIVE_DRAFT:
         from sash.kernels.phase_draft_head import phase_adaptive_draft_head
         if tp_ctx is not None:
@@ -1236,16 +1534,17 @@ def _mtp_body(h, ex, cos, sin):
             tp_ctx.gather_vocab_half_bf16(compact, 1, v_half, pred_flag=ex.mtp_phase_out)
             return act, compact.float()
         return act, phase_adaptive_draft_head(
-            act, w.lm_fp8, w.lm_s, w.draft_lm_fp8, w.draft_lm_s,
+            act, lm_w, w.lm_s, draft_w, w.draft_lm_s,
             w.draft_ids, ex.mtp_phase_out,
-            reason_w=getattr(w, "reason_draft_lm_fp8", None),
+            reason_w=reason_w,
             reason_scale=getattr(w, "reason_draft_lm_s", None),
             reason_ids=getattr(w, "reason_draft_ids", None),
             reason_temp=MTP_REASONING_TEMPERATURE,
             action_temp=MTP_ACTION_TEMPERATURE)
     # Fixed shortlist (or full-vocab) proposals when adaptive mode is disabled.
     if w.draft_ids is not None:
-        return act, fp8w_bf16a_gemm(act, w.draft_lm_fp8, w.draft_lm_s)
+        return act, (int8w_bf16a_gemm(act, draft_w, w.draft_lm_s)
+                     if ampere else fp8w_bf16a_gemm(act, w.draft_lm_fp8, w.draft_lm_s))
     if tp_ctx is not None:
         v_half = w.lm_fp8.shape[0]
         half = fp8w_bf16a_gemm(act, w.lm_fp8, w.lm_s)
@@ -1256,7 +1555,8 @@ def _mtp_body(h, ex, cos, sin):
             return act, full
         tp_ctx.gather_vocab_half_bf16(half, act.shape[0] * act.shape[1], v_half)
         return act, half
-    return act, fp8w_bf16a_gemm(act, w.lm_fp8, w.lm_s)
+    return act, (int8w_bf16a_gemm(act, lm_w, w.lm_s)
+                 if ampere else fp8w_bf16a_gemm(act, w.lm_fp8, w.lm_s))
 
 def _draft_sample(draft_logits, w):
     """Gumbel-sample the draft head and return a real vocabulary id as [1, 1].
@@ -1274,6 +1574,8 @@ def _mtp_fc(hidden, cur_id, ex):
     embed = _embed(w, cur_id)
     cat = torch.cat([gemma_rms_norm(embed,  w.mtp.pre_fc_norm_e),
                      gemma_rms_norm(hidden, w.mtp.pre_fc_norm_h)], dim=-1)
+    if getattr(w, "use_ampere_quant", False):
+        return int8w_bf16a_gemm(cat, w.mtp.fc_q8, w.mtp.fc_s8)
     return fp8w_bf16a_gemm(cat, w.mtp.fc_fp8, w.mtp.fc_s)
 
 def _mtp_prefill(hidden, first_id, ex, last_pos: int):
@@ -1423,7 +1725,9 @@ def _vit_forward_eager(pixel_values, grid_thw, vit_w):
 
         cos, sin = _vit_rope(H, W, vit_w)
         cos = cos.repeat(T, 1); sin = sin.repeat(T, 1)
-        if (
+        if getattr(vit_w, "use_ampere_quant", False):
+            xi = vit_blocks_forward_int8(xi, vit_w, cos, sin)
+        elif (
             get_arch_profile(xi.device).vit_fp8_opt
             and vit_w.hidden <= 2048
             and (vit_w.hidden // vit_w.heads) == 72
@@ -1436,10 +1740,14 @@ def _vit_forward_eager(pixel_values, grid_thw, vit_w):
         # spatial merge: patches already block-interleaved, so view(-1, M²·hidden) is correct
         xi = F.layer_norm(xi, [vit_w.hidden], vit_w.mn_w, vit_w.mn_b)
         xi = xi.view(T * (H // M) * (W // M), M * M * vit_w.hidden)
-        xi_fp8, sa = fp8_quant_tensor(xi)
-        xi = F.gelu(fp8_linear_tensor(xi_fp8, sa, vit_w.mfc1_fp8, vit_w.mfc1_s) + vit_w.mfc1_b, approximate='tanh')
-        xi_fp8, sa = fp8_quant_tensor(xi)
-        xi = fp8_linear_tensor(xi_fp8, sa, vit_w.mfc2_fp8, vit_w.mfc2_s) + vit_w.mfc2_b
+        if getattr(vit_w, "use_ampere_quant", False):
+            xi = F.gelu(int8_linear_w8a8(xi, vit_w.mfc1_q8, vit_w.mfc1_s8, bias=vit_w.mfc1_b), approximate='tanh')
+            xi = int8_linear_w8a8(xi, vit_w.mfc2_q8, vit_w.mfc2_s8, bias=vit_w.mfc2_b)
+        else:
+            xi_fp8, sa = fp8_quant_tensor(xi)
+            xi = F.gelu(fp8_linear_tensor(xi_fp8, sa, vit_w.mfc1_fp8, vit_w.mfc1_s) + vit_w.mfc1_b, approximate='tanh')
+            xi_fp8, sa = fp8_quant_tensor(xi)
+            xi = fp8_linear_tensor(xi_fp8, sa, vit_w.mfc2_fp8, vit_w.mfc2_s) + vit_w.mfc2_b
 
         outputs.append(xi)
         offset += n
@@ -1508,6 +1816,8 @@ def _target_head(hidden, ex):
             return full
         tp_ctx.gather_vocab_half_bf16(half, rows, v_half)
         return half
+    if getattr(ex.w, "use_ampere_quant", False):
+        return int8w_bf16a_gemm(hidden, ex.w.lm_q8, ex.w.lm_s)
     return fp8w_bf16a_gemm(hidden, ex.w.lm_fp8, ex.w.lm_s)
 
 
@@ -1659,7 +1969,11 @@ class GraphExecutor:
         mtp_decode_attn = f"{ATTENTION_BACKEND} ({flash_attn_with_kvcache.__module__})"
 
         decode_gemm = "fp8a_fp8w_fused" if arch.fused_fp8_decode else "fp8w_bf16a_triton"
-        if not _SUPPORTS_FP8_MM:
+        if getattr(self.w, "use_ampere_quant", False):
+            ab = getattr(self.w, "ampere_quant_backend", "int8")
+            mlp_tag = " + w4a16_mlp" if ab == "w4a16" else ""
+            fp8_gemm = f"ampere_{ab} (w8a16_triton_prefill{mlp_tag} / decode: int8w_bf16a_triton{mlp_tag})"
+        elif not _SUPPORTS_FP8_MM:
             fp8_gemm = f"unfused_dequant (no hardware FP8 MMA) / decode: {decode_gemm}"
         elif _use_tens_f32_fp8(128, 4096, 4096):
             fp8_gemm = (

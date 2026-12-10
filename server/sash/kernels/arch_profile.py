@@ -95,11 +95,11 @@ def is_sm90_gpu(device=None) -> bool:
 class ArchProfile:
     """Immutable per-device hardware & tuning profile."""
 
-    arch_name: str               # "sm90" | "sm120" | "rocm" | "generic"
-    capability: tuple[int, int]  # e.g. (9, 0), (12, 0), or (11, 0) for gfx1100
+    arch_name: str               # "sm90" | "sm120" | "sm8x" | "rocm" | "generic"
+    capability: tuple[int, int]  # e.g. (9, 0), (12, 0), (8, 6), or (11, 0) for gfx1100
     sm_count: int
-    use_fast_accum: bool         # True on SM90 (Hopper FP8 WGMMA), False on SM120/ROCm
-    kv_backend_kind: str         # "sm90_contig_fp8_vt" | "paged_fp8"
+    use_fast_accum: bool         # True on SM90 (Hopper FP8 WGMMA), False on SM120/SM8x/ROCm
+    kv_backend_kind: str         # "sm90_contig_fp8_vt" | "paged_fp8" | "contig_bf16"
     decode_nsplit: int           # 33 on 132-SM H100 NVL, 32 on SM120/generic
     gdn_bv: int                  # 8 on SM90, 16 on SM120/generic
     draft_block_h: int           # 256 on SM90, 128 on SM120/generic
@@ -126,6 +126,10 @@ class ArchProfile:
     def is_sm120(self) -> bool:
         return (not self.is_rocm) and self.capability == (12, 0)
 
+    @property
+    def is_sm8x(self) -> bool:
+        return (not self.is_rocm) and self.capability[0] == 8 and self.capability[1] < 9
+
 
 def resolve_arch_profile(
     capability: tuple[int, int] | None,
@@ -141,18 +145,21 @@ def resolve_arch_profile(
     is_89 = (not is_rocm) and cap == (8, 9)
     is_90 = (not is_rocm) and cap == (9, 0)
     is_120 = (not is_rocm) and cap == (12, 0)
+    is_8x = (not is_rocm) and cap[0] == 8 and cap[1] < 9
 
     if is_rocm:
         arch_name = "rocm"
         fp8_mm = bool(supports_fp8_mm) if supports_fp8_mm is not None else False
     else:
-        arch_name = "sm90" if is_90 else ("sm120" if is_120 else "generic")
+        arch_name = "sm90" if is_90 else ("sm120" if is_120 else ("sm8x" if is_8x else "generic"))
         fp8_mm = bool(supports_fp8_mm) if supports_fp8_mm is not None else (cap >= (8, 9))
     tp_size = config.get_int("TP_SIZE", environ=env)
     if tp_size not in (1, 2):
         raise ValueError(f"TP_SIZE must be 1 or 2, got {tp_size}")
     use_sm90_kv = is_90 and config.get_bool("SM90_FA3_KV", environ=env)
-    kv_backend_kind = "sm90_contig_fp8_vt" if use_sm90_kv else "paged_fp8"
+    kv_backend_kind = (
+        "sm90_contig_fp8_vt" if use_sm90_kv else ("contig_bf16" if is_8x else "paged_fp8")
+    )
 
     if use_sm90_kv:
         default_nsplit = max(32, sm_count // max(kv_heads, 1)) if sm_count else (66 if tp_size == 2 else 33)
