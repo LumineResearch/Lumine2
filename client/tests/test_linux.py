@@ -182,6 +182,36 @@ class UinputTests(unittest.TestCase):
         self.assertEqual(self.kernel.ioctls[-1][0], 0x5502)  # UI_DEV_DESTROY
         self.assertEqual(self.kernel.closed, [99])
 
+    def test_the_absolute_pointer_is_a_device_of_its_own(self):
+        linux_input.open_pointer()
+        linux_input.open_pointer()  # idempotent
+        requests = [request for request, _ in self.kernel.ioctls]
+        self.assertEqual(requests.count(0x5501), 1)  # UI_DEV_CREATE
+        self.assertIn((0x40045564, 3), self.kernel.ioctls)  # UI_SET_EVBIT, EV_ABS
+        self.assertNotIn((0x40045564, 2), self.kernel.ioctls)  # no EV_REL on this device
+        keys = {argument for request, argument in self.kernel.ioctls if request == 0x40045565}
+        self.assertEqual(keys, {0x110})  # one button, so libinput adopts it as a pointer
+        axes = {argument for request, argument in self.kernel.ioctls if request == 0x40045567}
+        self.assertEqual(axes, {0, 1})  # UI_SET_ABSBIT: ABS_X, ABS_Y
+        ranges = [struct.unpack("HxxiiiiII", argument)
+                  for request, argument in self.kernel.ioctls if request == 0x401C5504]
+        self.assertEqual([(code, low, high) for code, _, low, high, *_ in ranges],
+                         [(0, 0, 65535), (1, 0, 65535)])  # UI_ABS_SETUP
+        setup = dict(self.kernel.ioctls)[0x405C5503]
+        self.assertEqual(setup[8:88].rstrip(b"\0"), b"Lumine2 virtual pointer")
+        linux_input.close_device()
+        self.assertEqual(self.kernel.ioctls[-1][0], 0x5502)
+
+    def test_a_placement_spans_every_monitor(self):
+        desktop = (0, 0, 9000, 2160)  # two monitors side by side
+        self.assertTrue(linux_input.place_pointer(7080, 1080, desktop))
+        self.assertTrue(linux_input.place_pointer(-50, 99999, desktop))  # clamped
+        self.assertEqual(self.kernel.written, [
+            event(3, 0, round(7080 * 65535 / 8999)) + event(3, 1, round(1080 * 65535 / 2159)) + SYN,
+            event(3, 0, 0) + event(3, 1, 65535) + SYN,
+        ])
+        self.assertFalse(linux_input.place_pointer(1, 1, (0, 0, 0, 0)))
+
     def test_missing_permission_explains_the_udev_rule(self):
         with patch("lumine2_client.env.linux_input.os.open", side_effect=PermissionError):
             with self.assertRaisesRegex(RuntimeError, "uaccess"):
@@ -1386,12 +1416,21 @@ class PointerConfineTests(unittest.TestCase):
         def window_geometry(self, window):
             return 100, 100, 200, 200
 
+        def monitors(self):
+            return [(1920, 0, 1920, 1080), (0, 0, 1920, 1080)]
+
         def pointer_position(self):
             return self.pointer
 
         def warp_pointer(self, x, y):
             self.warps.append((x, y))
             self.pointer = (x, y)
+
+    def setUp(self):
+        # These tests are about X11 sessions unless they say otherwise.
+        patcher = patch.object(linux_desktop, "_wayland", return_value=False)
+        self.wayland = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def confine(self, pointer, env=None):
         display = self.Display(pointer)
@@ -1432,6 +1471,68 @@ class PointerConfineTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             self.assertFalse(linux_desktop.confine_pointer(11))
         self.assertEqual(display.warps, [(108, 291)])
+
+    def test_wayland_places_the_pointer_through_the_compositor(self):
+        # XWayland ignores XWarpPointer while the pointer is over a Wayland
+        # window such as the launcher; the absolute pointer works from anywhere.
+        self.wayland.return_value = True
+        display = self.Display((3000, 500))  # on the other monitor
+        placed = []
+
+        def place_pointer(x, y, desktop):
+            placed.append((x, y, desktop))
+            display.pointer = (x, y)
+            return True
+
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.object(linux_input, "place_pointer", place_pointer), \
+                patch.dict(os.environ, {"POINTER_CONFINE": ""}):
+            self.assertTrue(linux_desktop.center_pointer(11))
+            display.pointer = (3000, 500)  # the model moved it onto the other monitor
+            self.assertTrue(linux_desktop.confine_pointer(11))
+        self.assertEqual(placed, [(199, 199, (0, 0, 3840, 1080)),
+                                  (291, 291, (0, 0, 3840, 1080))])
+        self.assertEqual(display.warps, [])
+
+    def test_wayland_falls_back_to_xwarppointer_without_the_device(self):
+        self.wayland.return_value = True
+        display = self.Display((3000, 500))
+
+        def no_device(x, y, desktop):
+            raise RuntimeError("No permission to open /dev/uinput")
+
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.object(linux_input, "place_pointer", no_device):
+            self.assertTrue(linux_desktop.center_pointer(11))
+        self.assertEqual(display.warps, [(199, 199)])
+
+    def test_a_placement_that_arrives_late_is_waited_for(self):
+        self.wayland.return_value = True
+
+        class LateDisplay(self.Display):
+            reads = 0
+
+            def pointer_position(self):
+                self.reads += 1
+                return (199, 199) if self.reads >= 3 else (3000, 500)
+
+        display = LateDisplay((3000, 500))
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.object(linux_input, "place_pointer", return_value=True):
+            self.assertTrue(linux_desktop.center_pointer(11))
+        self.assertEqual(display.reads, 3)
+
+    def test_the_absolute_pointer_is_only_created_on_wayland(self):
+        opened = []
+        with patch.object(linux_input, "open_device"), \
+                patch.object(linux_input, "open_pointer", lambda: opened.append(True)), \
+                patch.dict(os.environ, {"POINTER_CONFINE": ""}):
+            linux_desktop.open_input()
+            self.wayland.return_value = True
+            linux_desktop.open_input()
+            with patch.dict(os.environ, {"POINTER_CONFINE": "0"}):
+                linux_desktop.open_input()
+        self.assertEqual(opened, [True])
 
 
 if __name__ == "__main__":
