@@ -260,9 +260,22 @@ class Display:
 
         return bool((down(KEY_LEFTCTRL) or down(KEY_RIGHTCTRL)) and down(KEY_F12))
 
-    def monitors(self):
-        """Monitor rectangles (x, y, width, height), primary first."""
-        rectangles = []
+    def _atom_name(self, atom):
+        """Resolve an X atom to text without leaking its allocation."""
+        self._lib.XGetAtomName.restype = ctypes.c_void_p
+        self._lib.XGetAtomName.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self._lib.XFree.argtypes = [ctypes.c_void_p]
+        pointer = self._lib.XGetAtomName(self._dpy, atom)
+        if not pointer:
+            return ""
+        try:
+            return ctypes.string_at(pointer).decode("latin-1", "replace")
+        finally:
+            self._lib.XFree(pointer)
+
+    def named_monitors(self):
+        """Monitor (name, x, y, width, height) tuples, primary first."""
+        monitors = []
         try:
             xrandr = ctypes.CDLL("libXrandr.so.2")
         except OSError:
@@ -279,10 +292,11 @@ class Display:
                 found = xrandr.XRRGetMonitors(self._dpy, self.root, True, ctypes.byref(count))
                 if found:
                     infos = [found[index] for index in range(max(0, count.value))]
-                    rectangles = [(info.x, info.y, info.width, info.height)
-                                  for info in sorted(infos, key=lambda info: not info.primary)]
+                    monitors = [(self._atom_name(info.name), info.x, info.y,
+                                 info.width, info.height)
+                                for info in sorted(infos, key=lambda info: not info.primary)]
                     xrandr.XRRFreeMonitors(found)
-            if not rectangles:
+            if not monitors:
                 root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
                 width, height = ctypes.c_uint(), ctypes.c_uint()
                 border, depth = ctypes.c_uint(), ctypes.c_uint()
@@ -290,9 +304,14 @@ class Display:
                                           ctypes.byref(x), ctypes.byref(y), ctypes.byref(width),
                                           ctypes.byref(height), ctypes.byref(border),
                                           ctypes.byref(depth)):
-                    rectangles = [(0, 0, width.value, height.value)]
+                    monitors = [("", 0, 0, width.value, height.value)]
             self._check()
-        return rectangles
+        return monitors
+
+    def monitors(self):
+        """Monitor rectangles (x, y, width, height), primary first."""
+        return [(x, y, width, height)
+                for _, x, y, width, height in self.named_monitors()]
 
     def pointer_position(self):
         """Root-relative pointer position through XWayland."""

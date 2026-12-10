@@ -65,6 +65,16 @@ printf '[4/4] Checking screen capture and input access\n'
 WARNINGS=0
 warn() { printf 'WARNING: %s\n' "$*"; WARNINGS=$((WARNINGS + 1)); }
 os_field() { sed -n "s/^$1=//p" /etc/os-release 2>/dev/null | head -n 1 | tr -d '"'; }
+# KDE Plasma can hand out frames directly; GStreamer is then only the fallback
+# for a KWin that refuses, or for CAPTURE_BACKEND=portal.
+KWIN_CAPTURE=0
+if [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]] && command -v busctl >/dev/null 2>&1 && \
+        busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>/dev/null \
+        | grep -q 'CaptureScreen'; then
+    KWIN_CAPTURE=1
+    printf 'KDE Plasma: KWin capture is available; GStreamer is only needed as its fallback.\n'
+fi
+capture_warn() { if ((KWIN_CAPTURE)); then printf 'NOTE: %s\n' "$*"; else warn "$@"; fi; }
 if [[ -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == wayland ]]; then
     SOURCE_ELEMENT=pipewiresrc
 else
@@ -74,12 +84,12 @@ MISSING_GSTREAMER=0
 if command -v gst-launch-1.0 >/dev/null && command -v gst-inspect-1.0 >/dev/null; then
     for element in "$SOURCE_ELEMENT" queue videoscale videoconvert fdsink; do
         if ! gst-inspect-1.0 --exists "$element" >/dev/null 2>&1; then
-            warn "GStreamer element '$element' is missing."
+            capture_warn "GStreamer element '$element' is missing."
             MISSING_GSTREAMER=1
         fi
     done
 else
-    warn 'gst-launch-1.0 / gst-inspect-1.0 not found; screen capture needs GStreamer.'
+    capture_warn 'gst-launch-1.0 / gst-inspect-1.0 not found; screen capture needs GStreamer.'
     MISSING_GSTREAMER=1
 fi
 if ((MISSING_GSTREAMER)); then
