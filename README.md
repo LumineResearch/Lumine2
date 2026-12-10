@@ -60,6 +60,8 @@
 
 ## Quick Start
 
+For a Docker deployment of Server on a Linux `x86_64` host with an NVIDIA GPU, or on Windows through Docker Desktop with WSL2, see the [Docker deployment guide](server/docker/README.md). The game and Windows Client still run on Windows. The Docker path uses a local model directory or downloads the official Lumine2 checkpoint into a persistent volume.
+
 On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)). You can also skip WSL2 and run Server natively on Windows (see the [native Windows option](#native-windows-server); not yet fully tested across different hardware).
 
 <a id="prepare"></a>

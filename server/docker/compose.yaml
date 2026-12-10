@@ -1,0 +1,45 @@
+name: lumine2
+
+services:
+  server:
+    image: ${LUMINE_IMAGE:-lumine2-sash:local}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${LUMINE_PORT:-8000}:8000"
+    environment:
+      MODEL_REPO: ${LUMINE_MODEL_REPO:-LumineResearch/Lumine2}
+      MODEL_REVISION: ${LUMINE_MODEL_REVISION:-main}
+    volumes:
+      - type: volume
+        source: cache
+        target: /cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids:
+                - ${LUMINE_GPU:?Set LUMINE_GPU to the NVIDIA GPU UUID}
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, urllib.request;
+          data = json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5));
+          assert data.get('status') == 'ok' and data.get('engine') == 'sash'
+      interval: 10s
+      timeout: 10s
+      start_period: 30m
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  cache:

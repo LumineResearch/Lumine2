@@ -1,0 +1,15 @@
+.venv/
+.venv-windows/
+.install-cache/
+**/__pycache__/
+**/*.pyc
+**/*.safetensors
+**/*.gguf
+**/*.jsonl
+**/*.pt
+build/
+dist/
+tests/
+docs/
+results/
+logs/
