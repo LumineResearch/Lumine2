@@ -201,7 +201,7 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 Lumine2/
 ├── README.md / README.zh-CN.md
 ├── LICENSE
-├── docs/                         Logo · Teaser（teaser.jpg）
+├── docs/                         Logo · 应用图标（icon.svg、icon.png、icon.ico） · Teaser（teaser.jpg）
 ├── server/                       GPU 推理服务端（SASH）
 │   ├── docs/                     安装 · 配置 · 架构 · API
 │   ├── sash/                     服务端实现与定制内核
