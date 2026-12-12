@@ -27,7 +27,7 @@ class LaunchScriptTests(unittest.TestCase):
         (self.model / 'config.json').write_text('{}')
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        self.executable(self.bin / 'uname', '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
+        self.executable(self.bin / 'uname', '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "${FAKE_MACHINE:-x86_64}";; esac\n')
         self.executable(self.bin / 'nvidia-smi', '#!/bin/sh\nexit "${FAIL_GPU:-0}"\n')
         for name in ('apt-get', 'dpkg', 'c++', 'git'):
             self.executable(self.bin / name, '#!/bin/sh\nexit 0\n')
@@ -41,6 +41,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.executable(python, f'#!{sys.executable}\n' + '''import json, os, sys
 with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'model': os.getenv('MODEL_PATH'),
+                        'flash_archs': os.getenv('FLASH_ATTN_CUDA_ARCHS'),
                         'cuda': os.getenv('CUDA_HOME'), 'rocm': os.getenv('ROCM_PATH'),
                         'aotriton': os.getenv('TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL'),
                         'hsa_override': os.getenv('HSA_OVERRIDE_GFX_VERSION'),
@@ -62,7 +63,8 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
                     'TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR',
                     'CUDA_CACHE_PATH', 'XDG_CACHE_HOME', 'ROCM_PATH',
                     'TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL', 'HSA_ENABLE_DXG_DETECTION',
-                    'HSA_OVERRIDE_GFX_VERSION', 'ROCPROFILER_REGISTER_ENABLED'):
+                    'HSA_OVERRIDE_GFX_VERSION', 'ROCPROFILER_REGISTER_ENABLED',
+                    'FAKE_MACHINE', 'FLASH_ATTN_CUDA_ARCHS', 'GPU_ARCH'):
             self.env.pop(key, None)
 
     @staticmethod
@@ -135,6 +137,36 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
         result = self.install(GPU_ARCH='90')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any('subdirectory=hopper' in ' '.join(c['args']) for c in self.calls()))
+
+    def editable_install(self):
+        calls = [c for c in self.calls() if '-e' in c['args']]
+        self.assertEqual(len(calls), 1, calls)
+        return calls[0]
+
+    def test_dgx_spark_aarch64_sm121_builds_flash_attention_for_sm120(self):
+        result = self.install(FAKE_MACHINE='aarch64', GPU_ARCH='121')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.editable_install()['flash_archs'], '120')
+        self.assertFalse(any('subdirectory=hopper' in ' '.join(c['args']) for c in self.calls()))
+        self.assertIn(['-m', 'sash.check_install', '--smoke'], [c['args'] for c in self.calls()])
+        self.assertIn('experimental', result.stdout)
+
+    def test_sm120_keeps_the_default_flash_attention_archs(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.editable_install()['flash_archs'])
+
+    def test_unsupported_machine_fails_before_any_change(self):
+        result = self.install(FAKE_MACHINE='armv7l')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('aarch64', result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_unsupported_gpu_names_the_supported_architectures(self):
+        result = self.install(GPU_ARCH='89')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SM120 / SM121 / SM90', result.stderr)
+        self.assertNotIn('Server installation complete', result.stdout)
 
     def test_install_does_not_start_server_and_repeat_reuses_settings(self):
         result = self.install(MODEL_PATH='/old/environment/model')
