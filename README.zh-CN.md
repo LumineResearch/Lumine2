@@ -310,7 +310,7 @@ Lumine 2 在 Qwen3.5 词表上新增了 5 个特殊 token。图像和对话轮�
 Lumine2/
 ├── README.md / README.zh-CN.md
 ├── LICENSE
-├── docs/                         Logo · Teaser（teaser.jpg）
+├── docs/                         Logo · 应用图标（icon.svg、icon.png、icon.ico） · Teaser（teaser.jpg）
 ├── server/                       GPU 推理服务端（SASH）
 │   ├── docs/                     安装 · 配置 · 架构 · API
 │   ├── sash/                     服务端实现与定制内核

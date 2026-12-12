@@ -310,7 +310,7 @@ The vocabulary has 85 keys:
 Lumine2/
 ├── README.md / README.zh-CN.md
 ├── LICENSE
-├── docs/                         Logo · Teaser (teaser.jpg)
+├── docs/                         Logo · App icon (icon.svg, icon.png, icon.ico) · Teaser (teaser.jpg)
 ├── server/                       GPU inference server (SASH)
 │   ├── docs/                     Installation · Configuration · Architecture · API
 │   ├── sash/                     Serving implementation & custom kernels
