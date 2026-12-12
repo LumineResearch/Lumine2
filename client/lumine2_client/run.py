@@ -101,11 +101,14 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, *, co
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
 
 
-def run_loop(game, model_client, args, fout, *, system_prompt):
+def run_loop(game, model_client, args, fout, *, system_prompt, control=None, instruction_prompt=None):
+    """Run until stopped. control (a RunControl) pauses the loop and changes the
+    instruction; instruction_prompt(text) builds the system prompt for a new one."""
     from lumine2_client.env.action_continuity import ActionContinuity, ContinuitySettings, LatencyEstimate
     from lumine2_client.env.mouse_guard import UserMouseGuard
     from lumine2_client.model.action_protocol import parse_output
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
+    from lumine2_client.run_control import InputPaused
 
     instruction = args.instruction
     user_mouse_pause_secs = max(0.0, float(getattr(args, "user_mouse_pause_ms", 0.0)) / 1000.0)
@@ -126,6 +129,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     invalid_actions = 0
     recovery_record = None
     retry = RetryBackoff()
+    recenter_pointer = False
     started = time.perf_counter()
 
     def flush_records():
@@ -140,10 +144,40 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             logger.submit(record, record["observation_index"] + 1, action_index)
             records.popleft()
 
+    def launcher_paused():
+        return control is not None and control.paused
+
+    def apply_instruction():
+        # The server keeps the system prompt as part of its cached context; a
+        # changed one starts a new session from the next frame.
+        nonlocal instruction, system_prompt
+        text = control.take_instruction() if control is not None else None
+        if text is None:
+            return
+        if instruction_prompt is None:
+            print("This run cannot change its instruction; ignoring the new one.", flush=True)
+            return
+        instruction = text or args.instruction
+        system_prompt = instruction_prompt(instruction)
+        print(f"Instruction for the next steps: {instruction}", flush=True)
+
     def submit_observation():
-        nonlocal requests, requested_at
+        nonlocal requests, requested_at, recenter_pointer
         game._check_stop()
-        obs, metadata = game.observe()
+        if launcher_paused():
+            return None
+        apply_instruction()
+        try:
+            obs, metadata = game.observe()
+        except InputPaused:
+            return None  # paused while waiting for the game's focus
+        if recenter_pointer:
+            # observe() has focused the game again; the pointer may still be
+            # wherever the user left it during the pause.
+            recenter_pointer = False
+            center_pointer = getattr(game, "center_pointer", None)
+            if center_pointer is not None:
+                center_pointer()
         if continuity is not None:
             requested_at = time.monotonic()
         observations[requests] = dict(metadata, request_queued_at_unix=time.time(), instruction=instruction)
@@ -156,8 +190,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         return future
 
     def collect_action():
+        status = "executed"
         try:
             executing.result()
+        except InputPaused:
+            status = "paused"  # the batch ended early; its inputs are released
         except BaseException as exc:
             active_record.update(action_status="interrupted",
                                  action_error=f"{type(exc).__name__}: {exc}")
@@ -171,7 +208,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     active_timing["action_slices_finished_monotonic"] - started) * 1000
             if "action_finished_monotonic" in active_timing:
                 active_record["action_finished_elapsed_ms"] = (active_timing["action_finished_monotonic"] - started) * 1000
-        active_record.update(action_status="executed",
+        active_record.update(action_status=status,
                              action_completed_at_unix=active_timing["action_finished_at_unix"],
                              action_completed_elapsed_ms=active_record["action_finished_elapsed_ms"])
 
@@ -193,19 +230,33 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
     try:
         model_client.reset()
-        game.reset()
+        while True:
+            try:
+                game.reset()
+                break
+            except InputPaused:
+                # Paused before the start while the game was in the background:
+                # focus it once the launcher resumes.
+                while launcher_paused():
+                    game._wait(0.05)
         with UserMouseGuard(pause_seconds=user_mouse_pause_secs) as mouse_guard:
-            mouse_paused = False
+            paused_by = None
             pending = submit_observation()
             while True:
                 game._check_stop()
                 logger.check()
-                if mouse_guard.is_paused():
-                    if not mouse_paused:
-                        mouse_paused = True
-                        pause_ms = int(round(user_mouse_pause_secs * 1000))
-                        print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
-                              "Releasing inputs until clear...", flush=True)
+                pause = ("launcher" if launcher_paused() else
+                         "mouse" if mouse_guard.is_paused() else None)
+                if pause is not None:
+                    if paused_by != pause:
+                        paused_by = pause
+                        if pause == "launcher":
+                            print("[Paused by the launcher] Inputs released; waiting for resume.",
+                                  flush=True)
+                        else:
+                            pause_ms = int(round(user_mouse_pause_secs * 1000))
+                            print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
+                                  "Releasing inputs until clear...", flush=True)
                     if executing is not None:
                         wait((executing,), timeout=0.3)
                         if executing.done():
@@ -225,8 +276,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     flush_records()
                     game._wait(0.02)
                     continue
-                elif mouse_paused:
-                    mouse_paused = False
+                elif paused_by == "launcher":
+                    paused_by = None
+                    recenter_pointer = True
+                    print("[Resumed by the launcher] Focusing the game and continuing.", flush=True)
+                elif paused_by == "mouse":
+                    paused_by = None
                     print("[Resumed] User mouse idle; resuming control.", flush=True)
 
                 if executing is not None and executing.done():
@@ -293,7 +348,6 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                                 recovery_record["context_recovery_status"] = "completed"
                                 recovery_record = None
                                 invalid_actions = 0
-                                instruction = args.instruction
                                 retry.reset()
                                 print("Model context reset; capturing a new frame and continuing.", flush=True)
                             finally:

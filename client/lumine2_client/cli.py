@@ -13,6 +13,7 @@ from lumine2_client.model.action_protocol import ACTION_FPS, OBS_FPS
 from lumine2_client.model.frame_size import DEFAULT_FRAME_SIZE, parse_frame_size
 from lumine2_client.model.interruptible import InterruptibleModel
 from lumine2_client.paths import PROMPT_ROOT
+from lumine2_client.run_control import RunControl, split_lines
 
 
 def parse_args(argv=None):
@@ -48,7 +49,14 @@ def parse_args(argv=None):
     parser.add_argument("--stop-on-stdin-close", action="store_true",
                         help="Stop as soon as standard input closes, so that a program which started "
                              "the client (a launcher) can stop it on any system; requires --game")
+    parser.add_argument("--stdin-commands", action="store_true",
+                        help="With --stop-on-stdin-close, also read commands from standard input, one "
+                             "per line: 'pause' (release all inputs until 'resume'), 'resume', and "
+                             "'instruction TEXT' (TEXT is the instruction from the next request on; "
+                             "without TEXT, the original one)")
     args = parser.parse_args(argv)
+    if args.stdin_commands and not args.stop_on_stdin_close:
+        parser.error("--stdin-commands needs --stop-on-stdin-close")
     if args.stop_on_stdin_close:
         try:
             args.stop_descriptor = sys.stdin.fileno()
@@ -94,18 +102,23 @@ def window_id(text):
     return value
 
 
-def stop_when_closed(descriptor, stop_event):
+def stop_when_closed(descriptor, stop_event, on_line=None):
     """Set the stop event once the input behind this file descriptor ends.
 
     The process that started the client holds the other end. It stops the
     client by closing it, and the client also stops if that process dies.
     The descriptor is read directly: a daemon thread left waiting inside
     sys.stdin would abort the interpreter when the client exits on its own.
+    With on_line, every complete line read is passed to it; otherwise the
+    input is discarded.
     """
+    feed = split_lines(on_line) if on_line is not None else None
+
     def watch():
         try:
-            while os.read(descriptor, 4096):
-                pass
+            while chunk := os.read(descriptor, 4096):
+                if feed is not None:
+                    feed(chunk)
         except OSError:
             pass  # a broken input is a closed one
         stop_event.set()
@@ -202,12 +215,14 @@ def run_evaluation(run_loop, argv=None):
     print("Press Ctrl+F12 to stop at any time (Ctrl+C also works).", flush=True)
     try:
         with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client:
+            control = RunControl() if args.stdin_commands else None
             if args.stop_on_stdin_close:
-                stop_when_closed(args.stop_descriptor, stop.event)
+                stop_when_closed(args.stop_descriptor, stop.event,
+                                 None if control is None else _command_handler(control))
             server_config = stop.call(client.check_server_config, log_path=save_path)
             prompt = load_prompt(args.game, client.mode)
-            system_prompt = build_system_prompt(
-                prompt, args.instruction, server_config.get("reasoning_history_rounds"))
+            history_rounds = server_config.get("reasoning_history_rounds")
+            system_prompt = build_system_prompt(prompt, args.instruction, history_rounds)
             model = InterruptibleModel(client, stop)
             # Reset before the countdown so server setup cannot consume switch time.
             model.reset()
@@ -216,7 +231,8 @@ def run_evaluation(run_loop, argv=None):
                 return GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
                                       monitor_index=args.monitor_index, stop_event=stop.event,
                                       process_name=args.process_name, window_id=args.window_id,
-                                      crop_to_window=crop_to_window)
+                                      crop_to_window=crop_to_window,
+                                      pause_event=None if control is None else control.pause_event)
 
             # Linux asks for screen-sharing consent, which must not eat into the
             # countdown or cover the game; Windows starts capture afterwards.
@@ -232,9 +248,20 @@ def run_evaluation(run_loop, argv=None):
                 if game is None:
                     game = open_game()
                 with save_path.open("a", encoding="utf-8") as fout:
-                    run_loop(game, model, args, fout, system_prompt=system_prompt)
+                    run_loop(game, model, args, fout, system_prompt=system_prompt, control=control,
+                             instruction_prompt=lambda text: build_system_prompt(prompt, text, history_rounds))
             finally:
                 if game is not None:
                     game.close()
     except KeyboardInterrupt:
         print("Stopped. Model-controlled keys and mouse buttons released.", flush=True)
+
+
+def _command_handler(control):
+    def on_line(line):
+        message = control.handle(line)
+        if message:
+            # One write, so that the line is not split by output of other threads.
+            sys.stdout.write(message + "\n")
+            sys.stdout.flush()
+    return on_line

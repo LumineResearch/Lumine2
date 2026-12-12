@@ -230,6 +230,11 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
       <td valign="top" style="overflow-wrap: anywhere;">Stop, releasing held inputs, as soon as standard input closes. A program that started the client stops it this way on Windows and Linux alike, and the client also stops if that program ends. Requires <code>--game</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Off</td>
     </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--stdin-commands</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">With <code>--stop-on-stdin-close</code>: read commands from standard input, one per line. <code>pause</code> releases all inputs and sends no requests until <code>resume</code>; switching away from the game while paused does not stop the run. <code>instruction TEXT</code> replaces the instruction from the next request on, and <code>instruction</code> alone restores the original. The server starts a new session for a new instruction, and after a pause longer than its <code>--idle-reset-secs</code> (10 s by default)</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
+    </tr>
   </tbody>
 </table>
 
