@@ -14,7 +14,6 @@ from sash.kernels.phase_temperature import temperature_from_env, top_p_from_env,
 from sash.kernels.speculative_rng import begin_request as begin_sampling_request
 from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatures_from_env, scale_proposal
 from pathlib import Path
-from safetensors import safe_open
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 try:
     from causal_conv1d import causal_conv1d_fn
@@ -40,6 +39,7 @@ from sash.kernels.kernels import (gemma_rms_norm, fused_add_gemma_rms_norm,
                              fused_bias_gelu_fp8q, fused_add_bias_)
 
 from sash.cpu_layout import insert_vision, install as _install_cpu_layout
+from sash.checkpoint import Checkpoint as _Checkpoint
 from sash.kernels.decode_gemm_bk import (
     fp8a_decode_gemm,
     fp8a_decode_gemm_part,
@@ -531,35 +531,6 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
     w.reason_draft_lm_s = src_s[:, idx].contiguous()
     print(f"[reasoning draft head] shortlist K={len(ids)} "
           f"({w.reason_draft_lm_fp8.numel()/1e6:.1f} MB vs {src_fp8.numel()/1e6:.0f} MB full)")
-
-class _Checkpoint:
-    """Lazy view of a safetensors checkpoint.
-
-    Reads tensors on demand from memory-mapped shards instead of loading all
-    BF16 weights into host RAM simultaneously.
-    """
-
-    def __init__(self, path):
-        self.shards, self.owner = {}, {}
-        for shard in sorted(Path(path).glob("*.safetensors")):
-            handle = safe_open(shard, framework="pt", device="cpu")
-            self.shards[shard.name] = handle
-            for key in handle.keys():
-                self.owner[key] = shard.name
-        if not self.shards:
-            raise FileNotFoundError(f"No .safetensors shards in {path}")
-
-    def __iter__(self):
-        return iter(self.owner)
-
-    def __contains__(self, key):
-        return key in self.owner
-
-    def __getitem__(self, key):
-        return self.shards[self.owner[key]].get_tensor(key)
-
-    def close(self):
-        self.shards.clear()
 
 
 def _embed(w, ids):
