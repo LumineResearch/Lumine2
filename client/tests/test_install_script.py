@@ -124,6 +124,8 @@ with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps({'args': sys.argv[1:],
                         'storage': {key: os.getenv(key) for key in ('UV_PYTHON_INSTALL_DIR',
                             'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR')}}) + '\\n')
+if os.getenv('DENY_MACOS_PERMISSIONS') and 'Quartz' in ' '.join(sys.argv):
+    sys.exit(1)
 if os.getenv('FAIL_NATIVE'):
     sys.exit(19)
 '''
@@ -199,6 +201,31 @@ target.chmod(0o755)
         result = self.run_sh('--bogus')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.log.exists())
+
+    def macos(self):
+        self.tool('uname', "import sys\nprint('arm64' if sys.argv[1:] == ['-m'] else 'Darwin')\n")
+
+    def test_macos_checks_permissions_instead_of_gstreamer_and_uinput(self):
+        self.macos()
+        result = self.run_sh()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('GStreamer', result.stdout)
+        self.assertNotIn('/dev/uinput', result.stdout)
+        probes = [' '.join(c['args']) for c in self.calls() if 'Quartz' in ' '.join(c['args'])]
+        self.assertEqual(len(probes), 2)
+        self.assertTrue(any('CGPreflightScreenCaptureAccess' in probe for probe in probes), probes)
+        # Focus tracking uses the Accessibility API, input uses CGEventPost: both need it.
+        self.assertTrue(any('CGPreflightPostEventAccess' in probe and 'AXIsProcessTrusted' in probe
+                            for probe in probes), probes)
+        self.assertIn('Client installation complete. Start Server', result.stdout)
+
+    def test_missing_macos_permissions_are_warnings(self):
+        self.macos()
+        result = self.run_sh(DENY_MACOS_PERMISSIONS='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Screen Recording', result.stdout)
+        self.assertIn('Accessibility', result.stdout)
+        self.assertIn('2 desktop warning(s)', result.stdout)
 
 
 if __name__ == '__main__':
