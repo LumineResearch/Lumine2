@@ -46,7 +46,7 @@
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
 | **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2), or [Native Windows `x64`](server/docs/INSTALL.md#native-windows) (zero C++ build) | 3.13 | NVIDIA **RTX 50-series (SM120)**, **H100 (SM90)**, or **RTX 40-series (SM89)**; Linux/WSL2 needs CUDA **13.0 / 13.3** (not needed on native Windows); ≥16 GB VRAM (24 GB+ recommended). |
-| **Client** (`client/`) | Windows 10 / 11; Linux desktop ([experimental](client/docs/INSTALL.md#linux)) | 3.10+ | Running PC game + reachable Server (`localhost` via native Windows, WSL2 or Linux, or a remote Linux host). |
+| **Client** (`client/`) | Windows 10 / 11; Linux desktop ([experimental](client/docs/INSTALL.md#linux)); macOS ([experimental](client/docs/INSTALL.md#macos)) | 3.10+ | Running PC game + reachable Server (`localhost` via native Windows, WSL2 or Linux, or a remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
 
