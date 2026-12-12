@@ -66,6 +66,8 @@
   </tbody>
 </table>
 
+在 Linux 上，`CAPTURE_BACKEND` 用于选择画面捕获方式：`auto`（默认；KDE Plasma 上在 KWin 允许时使用 KWin，其他情况使用 portal 或 X11）、`kwin` 或 `portal`。`KDE_CAPTURE_FPS` 设置 KWin 捕获帧率（默认 8）。
+
 设置 `POINTER_CONFINE=0` 可关闭在注入输入期间将鼠标指针尽力限制在所选游戏窗口内的保护（Windows 与 Linux 均支持）。
 
 采样参数（temperature、top-p）由服务端配置。服务需要提供所选推理地址及对应的 `/health`、`/reset`，并在 `/health` 中返回上下文与思考配置。[Lumine API](../../server/docs/API.zh-CN.md)

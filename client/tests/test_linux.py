@@ -32,7 +32,8 @@ LINUX = sys.platform.startswith("linux")
 if LINUX:
     import numpy as np
 
-    from lumine2_client.env import linux_capture, linux_desktop, linux_input, linux_x11, stop_hotkey
+    from lumine2_client.env import (kwin_capture, kwin_windows, linux_capture, linux_desktop,
+                                    linux_input, linux_x11, stop_hotkey)
     from lumine2_client.model.action_protocol import FORMAT_MAPPING
     try:
         from lumine2_client.env import game_env
@@ -715,6 +716,12 @@ class WindowNameFallbackTests(unittest.TestCase):
 class FocusIdentityTests(unittest.TestCase):
     """An empty compositor focus proxy must not be adopted as the game."""
 
+    def setUp(self):
+        # X11 alone: keep the desktop's own KWin (kwin_windows) out of these tests.
+        no_kwin = patch.object(kwin_windows, "tracker", return_value=None)
+        no_kwin.start()
+        self.addCleanup(no_kwin.stop)
+
     class Display:
         def __init__(self, window, pid=None, title="", classes=()):
             self.window, self.pid, self.title, self.classes = window, pid, title, classes
@@ -886,7 +893,9 @@ class X11Tests(unittest.TestCase):
         self.addCleanup(self.server.stop)
         for patcher in (patch.dict(os.environ, {"DISPLAY": self.server.name}),
                         patch.object(linux_desktop, "_display", None),
-                        patch.object(linux_desktop, "_display_retry_at", 0.0)):
+                        patch.object(linux_desktop, "_display_retry_at", 0.0),
+                        # A private X server: the desktop's own KWin must not answer.
+                        patch.object(kwin_windows, "tracker", return_value=None)):
             patcher.start()
             self.addCleanup(patcher.stop)
         os.environ.pop(linux_desktop.ALLOW_UNTRACKED_FOCUS, None)
@@ -1130,10 +1139,14 @@ class FakeDesktop:
     def close_display(self):
         self.displays_closed += 1
 
-    def start_capture(self, monitor_index, *, store_frame, capture_failed, capture_closed,
-                      stop_event):
+    def start_capture(self, monitor_index, *, window=None, store_frame, capture_failed,
+                      capture_closed, stop_event):
         self.store_frame = store_frame
+        self.captured_window = window
         return self
+
+    def set_capture_window(self, window):
+        self.captured_window = window
 
     def stop(self):
         self.captures_stopped += 1
@@ -1432,6 +1445,302 @@ class PointerConfineTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             self.assertFalse(linux_desktop.confine_pointer(11))
         self.assertEqual(display.warps, [(108, 291)])
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinFrameTests(unittest.TestCase):
+    # Two pixels per row; each stores blue 10..40, green 50..80, red 90..120.
+    BLUE_GREEN_RED = [[[10, 50, 90], [20, 60, 100]], [[30, 70, 110], [40, 80, 120]]]
+
+    @staticmethod
+    def reply(image_format, pixels, width=2, height=2, stride=8):
+        results = ({"width": ("u", width), "height": ("u", height), "stride": ("u", stride),
+                    "format": ("u", image_format)},)
+        return kwin_capture._frame_from_reply(results, bytes(pixels))
+
+    def test_word_ordered_formats_are_bgra_in_memory(self):
+        # RGB32 / ARGB32 (Premultiplied): 0xAARRGGBB words, B G R A on little-endian CPUs.
+        pixels = [byte for row in self.BLUE_GREEN_RED for b, g, r in row for byte in (b, g, r, 255)]
+        for image_format in (4, 5, 6):
+            with self.subTest(image_format=image_format):
+                frame = self.reply(image_format, pixels)
+                self.assertEqual(frame.shape, (2, 2, 3))
+                self.assertEqual(frame.tolist(), self.BLUE_GREEN_RED)
+
+    def test_byte_ordered_formats_are_rgba_in_memory(self):
+        # RGBX8888 / RGBA8888 (Premultiplied) are R G B X on every CPU; KWin
+        # answered with RGBX8888 (16) on the Plasma 6 desktop this was tested on.
+        pixels = [byte for row in self.BLUE_GREEN_RED for b, g, r in row for byte in (r, g, b, 255)]
+        for image_format in (16, 17, 18):
+            with self.subTest(image_format=image_format):
+                frame = self.reply(image_format, pixels)
+                self.assertEqual(frame.tolist(), self.BLUE_GREEN_RED)
+
+    def test_word_ordered_formats_follow_the_cpu_byte_order(self):
+        self.assertEqual(kwin_capture._bgr_channels(5, "little"), slice(0, 3))
+        self.assertEqual(kwin_capture._bgr_channels(5, "big"), slice(3, 0, -1))
+        self.assertEqual(kwin_capture._bgr_channels(16, "big"), slice(2, None, -1))
+        argb = np.array([255, 90, 50, 10], dtype=np.uint8)  # A R G B, as big-endian stores it
+        self.assertEqual(argb[kwin_capture._bgr_channels(5, "big")].tolist(), [10, 50, 90])
+
+    def test_row_padding_is_dropped(self):
+        pixels = [10, 50, 90, 255, 0, 0, 0, 0,   # one pixel, then 4 bytes of padding
+                  20, 60, 100, 255, 0, 0, 0, 0]
+        frame = self.reply(5, pixels, width=1, stride=8)
+        self.assertEqual(frame.tolist(), [[[10, 50, 90]], [[20, 60, 100]]])
+
+    def test_an_unsupported_pixel_format_is_rejected(self):
+        # 22 is A2RGB30_Premultiplied: 32 bits per pixel, but 10-bit channels.
+        for image_format in (22, 26, None):
+            with self.subTest(image_format=image_format):
+                with self.assertRaisesRegex(RuntimeError, "Unsupported KWin pixel format"):
+                    self.reply(image_format, b"\0" * 64)
+
+    def test_a_short_frame_is_rejected(self):
+        results = ({"width": ("u", 2), "height": ("u", 2), "stride": ("u", 8),
+                    "format": ("u", 16)},)
+        with self.assertRaisesRegex(RuntimeError, "short frame"):
+            kwin_capture._frame_from_reply(results, b"too short")
+
+    def test_frames_include_the_mouse_cursor(self):
+        # Lumine sees the cursor in its Windows and portal frames; menus are
+        # unusable without it.
+        sent = []
+
+        class Connection:
+            def send_and_get_reply(self, message, timeout):
+                screen, options, write_fd = message.body
+                sent.append((message.header.fields, screen, options))
+                os.write(write_fd, bytes([1, 2, 3, 255]))
+                return ({"width": ("u", 1), "height": ("u", 1), "stride": ("u", 4),
+                         "format": ("u", 5)},)
+
+        with patch.object(kwin_capture, "unwrap_msg", lambda reply: reply):
+            frame = kwin_capture._capture_screen(Connection(), "DP-4")
+        self.assertEqual(frame[0, 0].tolist(), [1, 2, 3])
+        (_, screen, options), = sent
+        self.assertEqual(screen, "DP-4")
+        self.assertEqual(options, {"include-cursor": ("b", True)})
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinScreenTests(unittest.TestCase):
+    class Display:
+        def __init__(self, geometry, monitors):
+            self.geometry, self.monitors = geometry, monitors
+
+        def window_geometry(self, window):
+            return self.geometry
+
+        def named_monitors(self):
+            return self.monitors
+
+        def close(self):
+            pass
+
+    def test_the_monitor_containing_the_window_center_is_selected(self):
+        display = self.Display((100, 100, 200, 200), [
+            ("DP-3", 0, 0, 100, 100),
+            ("DP-4", 100, 0, 300, 300),
+        ])
+        with patch.object(linux_x11, "open_display", return_value=display):
+            self.assertEqual(kwin_capture.screen_for_window(11), "DP-4")
+
+    def test_an_unmapped_window_is_reported(self):
+        display = self.Display((0, 0, 10, 10), [("", 100, 100, 50, 50)])
+        with patch.object(linux_x11, "open_display", return_value=display):
+            with self.assertRaisesRegex(RuntimeError, "No named KWin monitor"):
+                kwin_capture.screen_for_window(11)
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class KWinCaptureTests(unittest.TestCase):
+    class Connection:
+        def close(self):
+            pass
+
+    def test_frames_are_stored_and_stop_closes_the_control(self):
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+        frames, failed, closed = [], [], []
+        stop = threading.Event()
+        control = kwin_capture.KWinCapture(
+            11, store_frame=frames.append, capture_failed=failed.append,
+            capture_closed=lambda: closed.append(True), stop_event=stop)
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", return_value="DP-4"), \
+                patch.object(kwin_capture, "_capture_screen", return_value=frame), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}):
+            control.start()
+            deadline = time.monotonic() + 5
+            while not frames and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        self.assertTrue(frames)
+        self.assertEqual(failed, [])
+        self.assertEqual(closed, [True])
+
+    def test_a_window_replaced_during_the_monitor_lookup_gets_its_own_monitor(self):
+        frames, failed, captured, looked_up = [], [], [], []
+        control = kwin_capture.KWinCapture(
+            11, store_frame=frames.append, capture_failed=failed.append,
+            capture_closed=lambda: None, stop_event=threading.Event())
+
+        def screen_for_window(window):
+            looked_up.append(window)
+            if window == 11:
+                control.set_window(12)  # e.g. the game window adopted after the countdown
+                return "DP-3"
+            return "DP-4"
+
+        def capture_screen(connection, screen):
+            captured.append(screen)
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", screen_for_window), \
+                patch.object(kwin_capture, "_capture_screen", capture_screen), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}):
+            control.start()
+            deadline = time.monotonic() + 5
+            while len(captured) < 3 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        self.assertEqual(failed, [])
+        self.assertEqual(looked_up[:2], [11, 12])
+        self.assertEqual(set(looked_up[1:]), {12})
+        self.assertGreaterEqual(len(captured), 3)
+        self.assertEqual(set(captured), {"DP-4"})
+
+    def run_with_monitors(self, screens, *, frames_wanted):
+        """Capture window 11 while screen_for_window answers from `screens` in turn."""
+        captured, failed = [], []
+        answers = iter(screens)
+
+        def screen_for_window(window):
+            answer = next(answers, screens[-1])
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def capture_screen(connection, screen):
+            captured.append(screen)
+            return np.zeros((1, 1, 3), dtype=np.uint8)
+
+        control = kwin_capture.KWinCapture(
+            11, store_frame=lambda frame: None, capture_failed=failed.append,
+            capture_closed=lambda: None, stop_event=threading.Event())
+        with patch.object(kwin_capture, "open_dbus_connection",
+                          return_value=self.Connection()), \
+                patch.object(kwin_capture, "screen_for_window", screen_for_window), \
+                patch.object(kwin_capture, "_capture_screen", capture_screen), \
+                patch.object(kwin_capture, "SCREEN_CHECK_SECONDS", 0), \
+                patch.dict(os.environ, {"KDE_CAPTURE_FPS": "15"}), \
+                redirect_stdout(io.StringIO()) as output:
+            control.start()
+            deadline = time.monotonic() + 5
+            while len(captured) < frames_wanted and time.monotonic() < deadline:
+                time.sleep(0.02)
+            control.stop()
+        return captured, failed, output.getvalue()
+
+    def test_the_capture_follows_a_window_moved_to_another_monitor(self):
+        captured, failed, output = self.run_with_monitors(["DP-3", "DP-3", "DP-4"],
+                                                          frames_wanted=4)
+        self.assertEqual(failed, [])
+        self.assertEqual(captured[:3], ["DP-3", "DP-3", "DP-4"])
+        self.assertIn("moved to monitor DP-4", output)
+
+    def test_a_failed_recheck_keeps_the_last_monitor(self):
+        # A minimized or briefly unmapped window is not a capture failure.
+        captured, failed, _ = self.run_with_monitors(
+            ["DP-3", RuntimeError("no monitor"), "DP-3"], frames_wanted=3)
+        self.assertEqual(failed, [])
+        self.assertEqual(captured[:3], ["DP-3", "DP-3", "DP-3"])
+
+    def test_the_first_lookup_failing_is_a_capture_failure(self):
+        captured, failed, _ = self.run_with_monitors([RuntimeError("no monitor")],
+                                                     frames_wanted=1)
+        self.assertEqual(captured, [])
+        self.assertEqual([str(exc) for exc in failed], ["no monitor"])
+
+
+@unittest.skipUnless(LINUX, "Linux backend")
+class CaptureBackendChoiceTests(unittest.TestCase):
+    """KDE uses KWin where KWin allows it; everything else keeps the portal or X11 path."""
+
+    class Started:
+        def __init__(self, window, **callbacks):
+            self.window, self.started = window, False
+
+        def start(self):
+            self.started = True
+
+    def choose(self, backend, *, available=True, refusal=None):
+        portal = object()
+        with patch.dict(os.environ), \
+                patch.object(kwin_capture, "available", return_value=available), \
+                patch.object(kwin_capture, "refusal", return_value=refusal) as asked, \
+                patch.object(kwin_capture, "KWinCapture", self.Started), \
+                patch.object(linux_capture, "start_capture", return_value=portal), \
+                redirect_stdout(io.StringIO()) as output:
+            os.environ.pop("CAPTURE_BACKEND", None)
+            if backend is not None:
+                os.environ["CAPTURE_BACKEND"] = backend
+            control = linux_desktop.start_capture(1, window=11, store_frame=None)
+        kind = "portal" if control is portal else "kwin"
+        return kind, control, asked.called, output.getvalue()
+
+    def test_kde_uses_kwin_when_kwin_hands_out_frames(self):
+        kind, control, _, _ = self.choose(None)
+        self.assertEqual((kind, control.window, control.started), ("kwin", 11, True))
+
+    def test_a_kwin_that_refuses_falls_back_to_the_portal(self):
+        kind, _, _, output = self.choose(
+            "auto", refusal="org.kde.KWin.ScreenShot2.Error.NoAuthorized")
+        self.assertEqual(kind, "portal")
+        self.assertIn("NoAuthorized", output)
+        self.assertIn("portal instead", output)
+
+    def test_other_desktops_and_the_portal_setting_do_not_ask_kwin(self):
+        self.assertEqual(self.choose("auto", available=False)[::2], ("portal", False))
+        self.assertEqual(self.choose("portal")[::2], ("portal", False))
+
+    def test_an_explicit_kwin_setting_fails_instead_of_falling_back(self):
+        with self.assertRaisesRegex(RuntimeError, "NoAuthorized"):
+            self.choose("kwin", refusal="org.kde.KWin.ScreenShot2.Error.NoAuthorized")
+        with self.assertRaisesRegex(RuntimeError, "needs KDE Plasma"):
+            self.choose("kwin", available=False)
+        with self.assertRaisesRegex(RuntimeError, "auto, kwin or portal"):
+            self.choose("pipewire")
+
+    def test_the_refusal_is_the_error_kwin_answers_with(self):
+        class Display:
+            def named_monitors(self):
+                return [("", 0, 0, 10, 10), ("DP-4", 0, 0, 10, 10)]
+
+            def close(self):
+                pass
+
+        class Refused(Exception):
+            name = "org.kde.KWin.ScreenShot2.Error.NoAuthorized"
+
+        asked = []
+
+        def capture(connection, screen):
+            asked.append(screen)
+            if asked == ["DP-4"]:
+                raise Refused()
+
+        with patch.object(linux_x11, "open_display", return_value=Display()), \
+                patch.object(kwin_capture, "open_dbus_connection",
+                             return_value=KWinCaptureTests.Connection()), \
+                patch.object(kwin_capture, "_capture_screen", capture):
+            self.assertEqual(kwin_capture.refusal(), Refused.name)
+            self.assertIsNone(kwin_capture.refusal())
+        with patch.object(linux_x11, "open_display", return_value=None):
+            self.assertIn("X11/XWayland", kwin_capture.refusal())
 
 
 if __name__ == "__main__":
