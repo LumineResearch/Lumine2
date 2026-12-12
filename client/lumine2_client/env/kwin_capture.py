@@ -17,7 +17,7 @@ from jeepney import DBusAddress, Properties, new_method_call
 from jeepney.io.blocking import open_dbus_connection
 from jeepney.wrappers import unwrap_msg
 
-from lumine2_client.env import linux_x11
+from lumine2_client.env import kwin_windows, linux_x11
 
 ADDRESS = DBusAddress(
     "/org/kde/KWin/ScreenShot2",
@@ -83,6 +83,14 @@ def refusal():
 
 def screen_for_window(window):
     """Name of the monitor whose area contains the window center."""
+    uuid = kwin_windows.uuid_of(window)
+    if uuid is not None:
+        # A native Wayland window: KWin reports its monitor directly.
+        tracker = kwin_windows.tracker(start=False)
+        info = tracker.state.get(uuid) if tracker is not None else None
+        if info is None or not info["output"]:
+            raise RuntimeError("The game window is no longer known to KWin")
+        return info["output"]
     display = linux_x11.open_display()
     if display is None:
         raise RuntimeError("The game window is not reachable through X11/XWayland")
