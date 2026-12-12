@@ -109,17 +109,20 @@ def _event_source():
 
 
 def _post(event, *, release=False, was_held=False, keys=None):
+    """Post the event; False if the game lost the focus, so it was dropped instead.
+
+    GeneralGameEnv checks the focus before each event and pauses while it is gone.
+    A switch that lands after its check, while the event is built, is caught here:
+    the event is dropped and the next check pauses as usual. Reading the focus and
+    posting globally are still two steps, so this narrows the race, no more.
+    Releases of held inputs are always posted, even when the focus lookup fails.
+    """
     flags = 0
     for code in (_held_keys if keys is None else keys):
         flags |= MODIFIER_FLAGS.get(code, 0)
     Quartz.CGEventSetFlags(event, flags)
-    # Focus can change during event construction after the action worker's check.
-    # This narrows the race; Quartz focus and global posting are not atomic.
-    # Always release held inputs, even when the focus lookup itself fails.
     if not (release and was_held) and _focus_check is not None and not _focus_check():
-        if release:
-            return True  # Reset or cleanup for a press that never reached Quartz.
-        raise RuntimeError("Input target lost focus before macOS event delivery")
+        return False
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
     return True
 
@@ -130,9 +133,9 @@ def _key_event(code, pressed):
     if code in MODIFIER_FLAGS:
         Quartz.CGEventSetType(event, Quartz.kCGEventFlagsChanged)
     keys = _held_keys | {code} if pressed else _held_keys - {code}
-    _post(event, release=not pressed, was_held=code in _held_keys, keys=keys)
-    _held_keys = keys
-    return True
+    if _post(event, release=not pressed, was_held=code in _held_keys, keys=keys) or not pressed:
+        _held_keys = keys  # a dropped press holds nothing
+    return True  # also when dropped: the caller's next focus check pauses (see _post)
 
 
 def _cursor():
@@ -164,12 +167,12 @@ def set_mouse_button(button, pressed):
     down, up, _, number = BUTTONS[button]
     with _lock:
         event = Quartz.CGEventCreateMouseEvent(_event_source(), down if pressed else up, _cursor(), number)
-        _post(event, release=not pressed, was_held=button in _held_buttons)
-        if pressed and button not in _held_buttons:
+        posted = _post(event, release=not pressed, was_held=button in _held_buttons)
+        if pressed and posted and button not in _held_buttons:
             _held_buttons.append(button)
         elif not pressed and button in _held_buttons:
             _held_buttons.remove(button)
-        return True
+        return True  # also when dropped (see _post)
 
 
 def move_mouse(dx, dy):
@@ -186,14 +189,16 @@ def move_mouse(dx, dy):
         # Games that hide the cursor read these deltas, not the clamped position.
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventDeltaX, int(dx))
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventDeltaY, int(dy))
-        return _post(event)
+        _post(event)
+        return True  # also when dropped (see _post)
 
 
 def scroll(clicks):
     # One click is one wheel detent, like WHEEL_DELTA on Windows; positive scrolls up.
     with _lock:
-        return _post(Quartz.CGEventCreateScrollWheelEvent(
+        _post(Quartz.CGEventCreateScrollWheelEvent(
             _event_source(), Quartz.kCGScrollEventUnitLine, 1, int(clicks)))
+        return True  # also when dropped (see _post)
 
 
 def release_all():

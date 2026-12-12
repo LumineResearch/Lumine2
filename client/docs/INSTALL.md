@@ -269,7 +269,7 @@ The installer prepares `client/.venv` like `install.ps1`, then checks both permi
 | Stopping | **Ctrl+C** in the client terminal always works. **Ctrl+F12** works in every window; where F12 is a media key, press **Ctrl+Fn+F12**. |
 | Recommended settings | A 1920×1080 display mode ("looks like" in System Settings → Displays) and default mouse speed, as on Windows. |
 
-If focus changes while Quartz is building an input event, the client can abort the run before posting it. Held inputs are still released. The final focus check and global delivery are separate operations, so stop the client before switching apps.
+Right before each key or mouse event, the client checks again that the game window has the focus. An event built while you switch apps is dropped, and input pauses as on the other systems. The check and macOS's global delivery are still two steps, so an event can reach the other app if the focus changes between them; stop the client before you switch apps on purpose.
 
 To test focus and Retina capture without a server, run `.venv/bin/python tests/macos_focus_smoke.py` from `client/`. The opt-in check opens two windows, captures the primary display in memory and sends tagged mouse motion. Keep the mouse still until the windows close.
 

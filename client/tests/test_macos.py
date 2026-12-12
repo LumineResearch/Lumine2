@@ -4,9 +4,13 @@ The real ScreenCaptureKit, Quartz and Accessibility calls were exercised on GitH
 macOS 15 and 26 runners; these tests pin down the logic around them.
 """
 import ast
+from contextlib import redirect_stdout
 import importlib
+import importlib.util
+import io
 from pathlib import Path
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -312,28 +316,24 @@ class MacFocusTests(unittest.TestCase):
             return event
 
         with mock.patch.object(self.quartz, "CGEventCreateMouseEvent", switch_app):
-            with self.assertRaisesRegex(RuntimeError, "lost focus"):
-                inputs.move_mouse(-10, -5)
+            self.assertTrue(inputs.move_mouse(-10, -5))  # dropped; the next focus check pauses
         self.assertEqual(self.quartz.posted, [])
 
     def test_rejects_another_window_of_same_app_and_reused_window_id(self):
         inputs = self.bind_game()
         self.quartz.windows.insert(0, {"kCGWindowOwnerPID": 5, "kCGWindowLayer": 0, "kCGWindowNumber": 4})
-        with self.assertRaisesRegex(RuntimeError, "lost focus"):
-            inputs.scroll(1)
+        self.assertTrue(inputs.scroll(1))
         self.quartz.windows.pop(0)
         self.quartz.windows[1]["kCGWindowOwnerPID"] = self.ax.focused_pid = 7
-        with self.assertRaisesRegex(RuntimeError, "lost focus"):
-            inputs.move_mouse(1, 1)
+        self.assertTrue(inputs.move_mouse(1, 1))
         self.assertEqual(self.quartz.posted, [])
 
     def test_refused_presses_do_not_leak_releases_or_modifier_state(self):
         inputs = self.bind_game()
         self.ax.focused_pid = 0
         for send, key in ((inputs.set_key, "shift"), (inputs.set_mouse_button, "left")):
-            with self.assertRaisesRegex(RuntimeError, "lost focus"):
-                send(key, True)
-            send(key, False)  # the action worker cleans up even a failed press
+            self.assertTrue(send(key, True))  # dropped
+            send(key, False)  # the action worker releases what it pressed
         inputs.release_all()
         self.assertEqual(self.quartz.posted, [])
         self.ax.focused_pid = 5
@@ -358,8 +358,7 @@ class MacFocusTests(unittest.TestCase):
         inputs.set_key("w", True)
         inputs.set_mouse_button("left", True)
         self.ax.focused_pid = 9
-        with self.assertRaisesRegex(RuntimeError, "lost focus"):
-            inputs.move_mouse(1, 1)
+        self.assertTrue(inputs.move_mouse(1, 1))  # dropped
         self.desktop.close_input()
         self.assertEqual([e["kind"] for e in self.quartz.posted],
                          ["kCGEventKeyDown", "kCGEventLeftMouseDown", "kCGEventLeftMouseUp", "kCGEventKeyUp"])
@@ -367,12 +366,76 @@ class MacFocusTests(unittest.TestCase):
         self.assertTrue(inputs.move_mouse(1, 1))
 
     def test_no_warp_if_target_is_missing_or_unfocused(self):
+        # Neither ends the run: GeneralGameEnv's first focus check pauses as usual.
         original = self.quartz.cursor
         self.ax.focused_pid = 9
         for window in (0, 99, 3):
-            with self.assertRaises(RuntimeError):
-                self.desktop.center_pointer(window)
+            self.desktop.center_pointer(window)
         self.assertEqual(self.quartz.cursor, original)
+        # The game window is bound even while unfocused, so nothing reaches the other app.
+        self.assertTrue(self.desktop.macos_input.move_mouse(1, 1))
+        self.assertEqual(self.quartz.posted, [])
+        # Without a window there is nothing to check, as in GeneralGameEnv.
+        self.desktop.center_pointer(0)
+        self.desktop.macos_input.move_mouse(1, 1)
+        self.assertEqual(len(self.quartz.posted), 1)
+
+    def test_a_switch_while_an_event_is_built_pauses_input_instead_of_ending_the_run(self):
+        # GeneralGameEnv checks the focus before each event and pauses for up to 10 s
+        # when it is gone. A switch that lands after that check, while the event is
+        # built, must not reach the other app, and must not end the run either.
+        if importlib.util.find_spec("gymnasium") is None:  # game_env needs it
+            self.skipTest("gymnasium is not installed")
+        inputs = self.bind_game()
+        game_env = self.import_game_env(inputs)
+        env = game_env.GeneralGameEnv.__new__(game_env.GeneralGameEnv)
+        env.running, env.stop_event = True, threading.Event()
+        env._executing_realtime, env._focus_wait_seconds = True, 0.0
+        env.action_duration, env.active_keys, env.game_hwnd = 0.0, set(), 3
+
+        def wait(seconds):
+            if seconds > 0:  # waiting for the focus, not the end of a slice
+                self.ax.focused_pid = 5  # the user switches back
+        env._wait = wait
+
+        create = self.quartz.CGEventCreateMouseEvent
+
+        def switch_app(*args):
+            self.ax.focused_pid = 9
+            return create(*args)
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            env._execute_one_step(((0, 0, 0), ["w"]))
+            with mock.patch.object(self.quartz, "CGEventCreateMouseEvent", switch_app):
+                env._execute_one_step(((-10, -5, 0), ["w"]))
+            env._execute_one_step(((3, 4, 0), ["w"]))
+        moves = [(e["fields"]["kCGMouseEventDeltaX"], e["fields"]["kCGMouseEventDeltaY"])
+                 for e in self.quartz.posted if e["kind"] == "kCGEventMouseMoved"]
+        self.assertEqual(moves, [(3, 4)])
+        self.assertEqual([e["kind"] for e in self.quartz.posted if e["kind"] != "kCGEventMouseMoved"],
+                         ["kCGEventKeyDown", "kCGEventKeyUp", "kCGEventKeyDown"])  # W, paused, back
+        self.assertIn("Game lost focus; input paused", output.getvalue())
+        self.assertIn("Game focus restored", output.getvalue())
+
+    def import_game_env(self, inputs):
+        """game_env bound to the fake-backed macOS modules, removed again after the test."""
+        import lumine2_client.env as package
+        name = "lumine2_client.env.game_env"
+        saved_module, saved_attr = sys.modules.pop(name, None), getattr(package, "game_env", None)
+
+        def restore():
+            sys.modules.pop(name, None)
+            if saved_module is not None:
+                sys.modules[name] = saved_module
+            if saved_attr is not None:
+                setattr(package, "game_env", saved_attr)
+            elif hasattr(package, "game_env"):
+                delattr(package, "game_env")
+
+        self.addCleanup(restore)
+        with mock.patch("lumine2_client.env.platform_modules", return_value=(self.desktop, inputs)):
+            return importlib.import_module(name)
 
 
 class MacCaptureSampleTests(unittest.TestCase):

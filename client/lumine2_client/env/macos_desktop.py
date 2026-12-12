@@ -137,22 +137,28 @@ def activate_window(window):
 
 
 def center_pointer(window):
-    """Bind the window selected by reset() before its first pointer or key event."""
+    """Put the pointer in the game window and bind input to it.
+
+    GeneralGameEnv calls this once the game is chosen. From then on, macos_input
+    checks right before each event that this window still has the focus. Without a
+    window there is nothing to check, as in GeneralGameEnv's own focus checks.
+    """
     import Quartz
-    info = _window_info(window)
-    if not window or not info or not info.get("kCGWindowOwnerPID"):
-        raise RuntimeError("No game window available for macOS input")
-    pid = int(info["kCGWindowOwnerPID"])
+    info = _window_info(window) if window else None
+    pid = int(info.get("kCGWindowOwnerPID") or 0) if info else 0
+    if info is None or not pid:
+        macos_input.set_focus_check(None)
+        return
 
     def has_focus():
         # Read the focused PID last, after enumerating the window list.
         return front_window(_window_infos(), pid) == window and _focused_pid() == pid
 
-    if not has_focus():
-        raise RuntimeError("Input target lost focus before pointer centering")
     macos_input.set_focus_check(has_focus)
-    b = info["kCGWindowBounds"]
-    Quartz.CGWarpMouseCursorPosition((b["X"] + b["Width"] / 2, b["Y"] + b["Height"] / 2))
+    if has_focus():  # otherwise the first focus check pauses with its usual message
+        b = info.get("kCGWindowBounds") or {}
+        Quartz.CGWarpMouseCursorPosition((b.get("X", 0) + b.get("Width", 0) / 2,
+                                          b.get("Y", 0) + b.get("Height", 0) / 2))
 
 
 def find_game_windows(process_name):

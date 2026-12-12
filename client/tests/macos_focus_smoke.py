@@ -162,18 +162,12 @@ def run(folder, stack):
             raise RuntimeError("Test window B lost focus during the switch")
         return event
 
-    refused = False
     with patch.object(Quartz, "CGEventCreateMouseEvent", switch_during_move):
-        try:
-            inputs.move_mouse(-10, -5)
-        except RuntimeError as exc:
-            if "Input target lost focus" not in str(exc):
-                raise
-            refused = True
+        inputs.move_mouse(-10, -5)  # dropped: B has the focus when it would be posted
     time.sleep(0.3)
     received = [name for name in ("A", "B") if (folder / f"{name}-{marker + 1}").exists()]
-    print(f"Control reached A. Switched motion refused={refused}, recipients={received}")
-    if not refused or received or desktop.foreground_game_window() != other:
+    print(f"Control reached A. Switched motion recipients={received}")
+    if received or desktop.foreground_game_window() != other:
         raise RuntimeError("Expected the switched motion to be dropped before posting")
 
 
