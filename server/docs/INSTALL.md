@@ -37,11 +37,11 @@ bash start.sh --idle-reset-secs 3600
 
 | Item | Requirement |
 |---|---|
-| OS | Linux `x86_64` (including WSL2) or **Windows `x64`** (native `win_amd64` portable path) |
+| OS | Linux `x86_64` (including WSL2), Linux `aarch64` (DGX Spark, experimental) or **Windows `x64`** (native `win_amd64` portable path) |
 | Python | 3.13 |
 | CUDA Toolkit | Linux/WSL2: 13.0 / 13.3, including `nvcc` · Native Windows: **not required** (official PyPI wheels + `triton-windows` bundle the toolchain) |
 | Build tools | Linux/WSL2: C++ compiler and Python headers · Native Windows: **not required** (zero C++/CUDA extensions compiled) |
-| GPU | NVIDIA RTX 50-series (Blackwell SM120), H100 (Hopper SM90), or **RTX 40-series (Ada SM89)** |
+| GPU | NVIDIA RTX 50-series (Blackwell SM120), H100 (Hopper SM90), **RTX 40-series (Ada SM89)**, or DGX Spark GB10 (SM121, experimental) |
 | VRAM | At least 16 GB recommended for the default 128K context (reduce `MAX_LEN=32768` on 16 GB cards sharing VRAM with a game); prefer 24 GB |
 
 ```bash
@@ -175,6 +175,18 @@ python -m sash.check_install --smoke
 > **Completion check**
 >
 > The command exits successfully and its output includes `"gpu_smoke": "passed"`.
+
+<a id="linux-aarch64"></a>
+
+### Linux `aarch64` / DGX Spark (GB10, SM121) — experimental, not yet tested on hardware
+
+`install.sh` also runs on Linux `aarch64` hosts with an SM121 GPU such as DGX Spark. There are no `aarch64` wheels for `flash-attn` and `causal-conv1d`, so the installer compiles both; on SM121 it builds FlashAttention for SM120 only (`FLASH_ATTN_CUDA_ARCHS=120`; SM120 binaries run on SM121 under CUDA's minor-version compatibility), which can still take an hour. At runtime SM121 skips the SM120 CuTeDSL prefill and uses the Triton FP8 prefill also used on SM89. DGX Spark shares 128 GB between CPU and GPU, and its memory bandwidth (273 GB/s) is far below an RTX 5090 (1.8 TB/s), so expect slower steps.
+
+```bash
+MAX_JOBS=8 bash install.sh --model-path /path/to/Lumine2-EN
+```
+
+Please report results, including the output of `python -m sash.bench --smoke --json-out bench_report.json`, in [issue #35](https://github.com/LumineResearch/Lumine2/issues/35).
 
 <a id="native-windows"></a>
 
