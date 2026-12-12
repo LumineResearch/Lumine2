@@ -334,8 +334,17 @@ def place_pointer(x, y, desktop):
     with _lock:
         if _pointer is None:
             _pointer = _Device(absolute=True)
-        return _pointer.emit(((EV_ABS, ABS_X, scaled(x, left, width)),
-                              (EV_ABS, ABS_Y, scaled(y, top, height))))
+        target = (scaled(x, left, width), scaled(y, top, height))
+        events = []
+        if target == getattr(_pointer, "placed", None):
+            # The kernel drops an absolute event that repeats an axis' current
+            # value. Placing the pointer on the same spot again, after the user
+            # moved it with the real mouse, would then send nothing at all.
+            events.append((EV_ABS, ABS_X, target[0] - 1 if target[0] else 1))
+        events += [(EV_ABS, ABS_X, target[0]), (EV_ABS, ABS_Y, target[1])]
+        sent = _pointer.emit(tuple(events))
+        _pointer.placed = target
+        return sent
 
 
 def open_keyboards():

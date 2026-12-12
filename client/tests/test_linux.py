@@ -212,6 +212,18 @@ class UinputTests(unittest.TestCase):
         ])
         self.assertFalse(linux_input.place_pointer(1, 1, (0, 0, 0, 0)))
 
+    def test_the_same_spot_twice_still_moves_the_pointer(self):
+        # The kernel ignores an absolute value equal to the current one; the
+        # pointer may have been moved by the real mouse in between.
+        desktop = (0, 0, 1920, 1080)
+        linux_input.place_pointer(960, 540, desktop)
+        linux_input.place_pointer(960, 540, desktop)
+        x, y = round(960 * 65535 / 1919), round(540 * 65535 / 1079)
+        self.assertEqual(self.kernel.written, [
+            event(3, 0, x) + event(3, 1, y) + SYN,
+            event(3, 0, x - 1) + event(3, 0, x) + event(3, 1, y) + SYN,
+        ])
+
     def test_missing_permission_explains_the_udev_rule(self):
         with patch("lumine2_client.env.linux_input.os.open", side_effect=PermissionError):
             with self.assertRaisesRegex(RuntimeError, "uaccess"):
