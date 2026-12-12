@@ -98,6 +98,7 @@ class FakeQuartz(types.ModuleType):
     def CGEventSetFlags(self, event, flags): event["flags"] = flags
     def CGEventSetIntegerValueField(self, event, field, value): event["fields"][field] = value
     def CGEventPost(self, tap, event): self.posted.append(event)
+    def CGWarpMouseCursorPosition(self, point): self.cursor = tuple(point)
     def CGEventCreate(self, source): return {}
     def CGEventGetLocation(self, event): return types.SimpleNamespace(x=self.cursor[0], y=self.cursor[1])
     def CGGetDisplaysWithPoint(self, point, limit, displays, count): return 0, (1,), 1
@@ -294,6 +295,84 @@ class MacFocusTests(unittest.TestCase):
         self.ax.trusted = False
         with self.assertRaisesRegex(RuntimeError, "Accessibility"):
             self.desktop.open_input()
+
+    def bind_game(self):
+        self.ax.focused_pid = 5
+        self.quartz.windows[1]["kCGWindowBounds"] = {"X": 100, "Y": 200, "Width": 640, "Height": 480}
+        self.desktop.center_pointer(3)
+        return self.desktop.macos_input
+
+    def test_motion_losing_focus_during_construction_never_reaches_quartz_post(self):
+        inputs = self.bind_game()
+        create = self.quartz.CGEventCreateMouseEvent
+
+        def switch_app(*args):
+            event = create(*args)
+            self.ax.focused_pid = 9
+            return event
+
+        with mock.patch.object(self.quartz, "CGEventCreateMouseEvent", switch_app):
+            with self.assertRaisesRegex(RuntimeError, "lost focus"):
+                inputs.move_mouse(-10, -5)
+        self.assertEqual(self.quartz.posted, [])
+
+    def test_rejects_another_window_of_same_app_and_reused_window_id(self):
+        inputs = self.bind_game()
+        self.quartz.windows.insert(0, {"kCGWindowOwnerPID": 5, "kCGWindowLayer": 0, "kCGWindowNumber": 4})
+        with self.assertRaisesRegex(RuntimeError, "lost focus"):
+            inputs.scroll(1)
+        self.quartz.windows.pop(0)
+        self.quartz.windows[1]["kCGWindowOwnerPID"] = self.ax.focused_pid = 7
+        with self.assertRaisesRegex(RuntimeError, "lost focus"):
+            inputs.move_mouse(1, 1)
+        self.assertEqual(self.quartz.posted, [])
+
+    def test_refused_presses_do_not_leak_releases_or_modifier_state(self):
+        inputs = self.bind_game()
+        self.ax.focused_pid = 0
+        for send, key in ((inputs.set_key, "shift"), (inputs.set_mouse_button, "left")):
+            with self.assertRaisesRegex(RuntimeError, "lost focus"):
+                send(key, True)
+            send(key, False)  # the action worker cleans up even a failed press
+        inputs.release_all()
+        self.assertEqual(self.quartz.posted, [])
+        self.ax.focused_pid = 5
+        inputs.move_mouse(1, 1)
+        self.assertEqual(self.quartz.posted[0]["kind"], "kCGEventMouseMoved")
+        self.assertEqual(self.quartz.posted[0]["flags"], 0)
+
+    def test_cleanup_of_unheld_inputs_checks_focus_after_building_the_event(self):
+        inputs = self.bind_game()
+
+        def lose_focus(*args):
+            self.ax.focused_pid = 9
+
+        with mock.patch.object(self.quartz, "CGEventSetFlags", lose_focus):
+            for send, key in ((inputs.set_key, "shift"), (inputs.set_mouse_button, "left")):
+                self.ax.focused_pid = 5
+                self.assertTrue(send(key, False))
+        self.assertEqual(self.quartz.posted, [])
+
+    def test_loss_of_focus_still_releases_held_inputs_and_close_drops_binding(self):
+        inputs = self.bind_game()
+        inputs.set_key("w", True)
+        inputs.set_mouse_button("left", True)
+        self.ax.focused_pid = 9
+        with self.assertRaisesRegex(RuntimeError, "lost focus"):
+            inputs.move_mouse(1, 1)
+        self.desktop.close_input()
+        self.assertEqual([e["kind"] for e in self.quartz.posted],
+                         ["kCGEventKeyDown", "kCGEventLeftMouseDown", "kCGEventLeftMouseUp", "kCGEventKeyUp"])
+        inputs.open_device()
+        self.assertTrue(inputs.move_mouse(1, 1))
+
+    def test_no_warp_if_target_is_missing_or_unfocused(self):
+        original = self.quartz.cursor
+        self.ax.focused_pid = 9
+        for window in (0, 99, 3):
+            with self.assertRaises(RuntimeError):
+                self.desktop.center_pointer(window)
+        self.assertEqual(self.quartz.cursor, original)
 
 
 class MacCaptureSampleTests(unittest.TestCase):

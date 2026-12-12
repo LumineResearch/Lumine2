@@ -137,12 +137,22 @@ def activate_window(window):
 
 
 def center_pointer(window):
+    """Bind the window selected by reset() before its first pointer or key event."""
     import Quartz
     info = _window_info(window)
-    if info is not None:
-        b = info.get("kCGWindowBounds") or {}
-        Quartz.CGWarpMouseCursorPosition((b.get("X", 0) + b.get("Width", 0) / 2,
-                                          b.get("Y", 0) + b.get("Height", 0) / 2))
+    if not window or not info or not info.get("kCGWindowOwnerPID"):
+        raise RuntimeError("No game window available for macOS input")
+    pid = int(info["kCGWindowOwnerPID"])
+
+    def has_focus():
+        # Read the focused PID last, after enumerating the window list.
+        return front_window(_window_infos(), pid) == window and _focused_pid() == pid
+
+    if not has_focus():
+        raise RuntimeError("Input target lost focus before pointer centering")
+    macos_input.set_focus_check(has_focus)
+    b = info["kCGWindowBounds"]
+    Quartz.CGWarpMouseCursorPosition((b["X"] + b["Width"] / 2, b["Y"] + b["Height"] / 2))
 
 
 def find_game_windows(process_name):

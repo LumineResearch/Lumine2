@@ -72,6 +72,7 @@ BUTTONS = {
 
 _lock = threading.RLock()
 _source = None
+_focus_check = None
 _held_keys = set()
 _held_buttons = []  # press order; the first held button decides the drag type
 
@@ -84,8 +85,19 @@ def open_device():
     _event_source()
 
 
+def set_focus_check(check):
+    """Install the active game's focus check for the lifetime of the device."""
+    global _focus_check
+    with _lock:
+        _focus_check = check
+
+
 def close_device():
-    release_all()
+    with _lock:
+        try:
+            release_all()
+        finally:
+            set_focus_check(None)
 
 
 def _event_source():
@@ -96,24 +108,31 @@ def _event_source():
         return _source
 
 
-def _post(event):
+def _post(event, *, release=False, was_held=False, keys=None):
     flags = 0
-    for code in _held_keys:
+    for code in (_held_keys if keys is None else keys):
         flags |= MODIFIER_FLAGS.get(code, 0)
     Quartz.CGEventSetFlags(event, flags)
+    # Focus can change during event construction after the action worker's check.
+    # This narrows the race; Quartz focus and global posting are not atomic.
+    # Always release held inputs, even when the focus lookup itself fails.
+    if not (release and was_held) and _focus_check is not None and not _focus_check():
+        if release:
+            return True  # Reset or cleanup for a press that never reached Quartz.
+        raise RuntimeError("Input target lost focus before macOS event delivery")
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
     return True
 
 
 def _key_event(code, pressed):
-    if pressed:
-        _held_keys.add(code)
-    else:
-        _held_keys.discard(code)
+    global _held_keys
     event = Quartz.CGEventCreateKeyboardEvent(_event_source(), code, bool(pressed))
     if code in MODIFIER_FLAGS:
         Quartz.CGEventSetType(event, Quartz.kCGEventFlagsChanged)
-    return _post(event)
+    keys = _held_keys | {code} if pressed else _held_keys - {code}
+    _post(event, release=not pressed, was_held=code in _held_keys, keys=keys)
+    _held_keys = keys
+    return True
 
 
 def _cursor():
@@ -144,12 +163,13 @@ def set_key(key, pressed):
 def set_mouse_button(button, pressed):
     down, up, _, number = BUTTONS[button]
     with _lock:
+        event = Quartz.CGEventCreateMouseEvent(_event_source(), down if pressed else up, _cursor(), number)
+        _post(event, release=not pressed, was_held=button in _held_buttons)
         if pressed and button not in _held_buttons:
             _held_buttons.append(button)
         elif not pressed and button in _held_buttons:
             _held_buttons.remove(button)
-        return _post(Quartz.CGEventCreateMouseEvent(
-            _event_source(), down if pressed else up, _cursor(), number))
+        return True
 
 
 def move_mouse(dx, dy):
@@ -180,8 +200,6 @@ def release_all():
     """Release every key and button that this module still holds."""
     with _lock:
         for button in list(_held_buttons):
-            _held_buttons.remove(button)
-            _, up, _, number = BUTTONS[button]
-            _post(Quartz.CGEventCreateMouseEvent(_event_source(), up, _cursor(), number))
+            set_mouse_button(button, False)
         for code in list(_held_keys):
             _key_event(code, False)
