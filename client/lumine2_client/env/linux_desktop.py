@@ -2,7 +2,8 @@
 
 Wayland has no way to ask which window has focus, so focus is tracked through
 X11: directly in an X11 session, and through XWayland, which hosts Proton/Wine
-games, in a Wayland session.
+games, in a Wayland session. On KDE Plasma a native Wayland game window (such as
+a nested gamescope) is tracked through KWin instead (kwin_windows).
 """
 
 import glob
@@ -12,7 +13,7 @@ import re
 import threading
 import time
 
-from lumine2_client.env import kwin_capture, linux_capture, linux_input, linux_x11
+from lumine2_client.env import kwin_capture, kwin_windows, linux_capture, linux_input, linux_x11
 
 # The screen-sharing dialog and the new input device have to be settled before
 # the start countdown, not while the operator switches to the game.
@@ -54,6 +55,7 @@ def close_display():
         _display_retry_at = 0.0
     if display is not None:
         display.close()
+    kwin_windows.close()
 
 
 def open_input():
@@ -98,7 +100,14 @@ def set_capture_window(window):
 
 def foreground_window():
     display = _x11()
-    return display.active_window() if display is not None else None
+    window = display.active_window() if display is not None else None
+    tracker = kwin_windows.tracker(start=False)
+    if tracker is not None and not (window and _identifies_app_window(display, window)):
+        # A native Wayland window has focus; XWayland only shows KWin's empty proxy.
+        active = tracker.state.active_window()
+        if active:
+            return kwin_windows.handle(active)
+    return window
 
 
 def foreground_game_window():
@@ -107,6 +116,12 @@ def foreground_game_window():
     window = display.active_window() if display is not None else None
     if window and _identifies_app_window(display, window):
         return window, display.window_pid(window)
+    native = _kwin_active_window()
+    if native is not None:
+        uuid, info = native
+        print(f"Tracking the native Wayland window {info['caption']!r} ({info['class']}) "
+              "through KWin.", flush=True)
+        return kwin_windows.handle(uuid), info["pid"]
     if os.environ.get(ALLOW_UNTRACKED_FOCUS) == "1":
         print("WARNING: focus tracking is off. Input is NOT paused when another window comes "
               "to the front; keep the game focused and stay ready to stop.", flush=True)
@@ -114,10 +129,25 @@ def foreground_game_window():
     raise RuntimeError(
         "The focused window is not a usable X11/XWayland application window (no title, "
         "WM_CLASS or _NET_WM_PID), so its focus cannot be tracked. "
-        "Switch to the game during the countdown. A native Wayland window (including a nested "
-        "gamescope) cannot be tracked at all, and input would keep going to whatever window is "
-        "in front: run the game through XWayland (the Proton default), or set "
+        "Switch to the game during the countdown. Outside KDE Plasma a native Wayland window "
+        "(including a nested gamescope) cannot be tracked at all, and input would keep going to "
+        "whatever window is in front: run the game through XWayland (the Proton default), or set "
         f"{ALLOW_UNTRACKED_FOCUS}=1 to continue without focus tracking under supervision.")
+
+
+def _kwin_active_window():
+    """(uuid, info) of KWin's focused normal window, or None (also outside KDE Wayland)."""
+    tracker = kwin_windows.tracker()
+    active = tracker.state.active_window() if tracker is not None else None
+    info = tracker.state.get(active) if active else None
+    return (active, info) if info is not None and info["normal"] else None
+
+
+def _kwin_window(window):
+    """KWin's report of a "kwin:" handle, or None if it is unknown or another kind."""
+    uuid = kwin_windows.uuid_of(window)
+    tracker = kwin_windows.tracker(start=False) if uuid is not None else None
+    return tracker.state.get(uuid) if tracker is not None else None
 
 
 def _identifies_app_window(display, window):
@@ -132,17 +162,31 @@ def _identifies_app_window(display, window):
 
 
 def window_exists(window):
+    if kwin_windows.uuid_of(window) is not None:
+        return _kwin_window(window) is not None
     display = _x11()
     return display is not None and display.window_exists(window)
 
 
 def window_title(window):
+    if kwin_windows.uuid_of(window) is not None:
+        info = _kwin_window(window)
+        return info["caption"] if info is not None else ""
     display = _x11()
     return display.window_title(window) if display is not None and window else ""
 
 
 def activate_window(window):
     """Request focus as a pager would; the caller polls for the outcome."""
+    uuid = kwin_windows.uuid_of(window)
+    if uuid is not None:
+        tracker = kwin_windows.tracker(start=False)
+        if tracker is not None:
+            try:
+                tracker.activate(uuid)
+            except Exception as exc:  # the caller waits for a manual switch instead
+                return exc
+        return None
     display = _x11()
     if display is not None:
         display.activate(window)
@@ -156,7 +200,8 @@ def confine_pointer(window, *, center=False):
     workspace overview) or another monitor. Returns whether it moved the
     pointer. Set POINTER_CONFINE=0 to disable.
     """
-    if os.environ.get("POINTER_CONFINE") == "0":
+    if os.environ.get("POINTER_CONFINE") == "0" or kwin_windows.uuid_of(window) is not None:
+        # A native Wayland window (fullscreen gamescope) has no X11 geometry to confine to.
         return False
     display = _x11()
     if display is None or not window:
@@ -239,9 +284,16 @@ def find_game_windows(process_name):
                 candidates = (display.window_title(window), *display.window_class(window))
                 if any(_normalized_name(name) == wanted_name for name in candidates):
                     windows.append((None, window))
+    if not windows and pids:
+        # A native Wayland window, such as a nested gamescope, through KWin.
+        tracker = kwin_windows.tracker()
+        if tracker is not None:
+            windows = [(info["pid"], kwin_windows.handle(uuid)) for uuid, info in tracker.state.list()
+                       if info["normal"] and info["pid"] in pids]
     if not windows:
         found = (f"Process {process_name!r} is running, but owns no X11/XWayland window; a native "
-                 "Wayland window or another process namespace (Flatpak Steam) cannot be matched"
+                 "Wayland window outside KDE Plasma or another process namespace (Flatpak Steam) "
+                 "cannot be matched"
                  if pids else
                  f"No running process is named {process_name!r}; a Proton/Wine game keeps its "
                  "Windows executable name")
