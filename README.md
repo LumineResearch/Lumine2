@@ -231,6 +231,23 @@ On Wayland the desktop asks which monitor to share before the countdown. Require
 
 </details>
 
+<details>
+<summary>Optional: Start menu and desktop shortcuts</summary>
+
+After installing Server and/or Client, run this in the project root to add **Lumine 2 Server** and **Lumine 2 Client** to the Start menu (Windows) or the application menu (Linux), with the Lumine 2 icon from [docs/](docs/). Add `-Desktop` / `--desktop` to put them on the desktop as well, and `-Remove` / `--remove` to take them away again.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\shortcuts.ps1 -Desktop
+```
+
+```bash
+bash shortcuts.sh --desktop
+```
+
+Only the parts installed in this folder get a shortcut. Each opens a terminal that stays open: the server starts with `start.ps1` / `start.sh` and its saved model path, and the client asks which game to play and uses [client/config.json](client/config.json) for the task and process name. Set `MODEL_API_URL` in your user environment if the server runs on another machine. GNOME shows no desktop icons by default; the application menu entry works there.
+
+</details>
+
 <a id="output-format"></a>
 
 ## Special Tokens & Output Format
@@ -310,6 +327,7 @@ The vocabulary has 85 keys:
 Lumine2/
 ├── README.md / README.zh-CN.md
 ├── LICENSE
+├── shortcuts.ps1 / shortcuts.sh  Start menu and desktop shortcuts with the app icon
 ├── docs/                         Logo · App icon (icon.svg, icon.png, icon.ico) · Teaser (teaser.jpg)
 ├── server/                       GPU inference server (SASH)
 │   ├── docs/                     Installation · Configuration · Architecture · API

@@ -231,6 +231,23 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 
 </details>
 
+<details>
+<summary>可选：开始菜单与桌面快捷方式</summary>
+
+安装 Server 和/或 Client 后，在项目根目录运行以下命令，即可将 **Lumine 2 Server** 与 **Lumine 2 Client** 加入开始菜单（Windows）或应用菜单（Linux），并使用 [docs/](docs/) 中的 Lumine 2 图标。加上 `-Desktop` / `--desktop` 会同时放到桌面，`-Remove` / `--remove` 可将其移除。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\shortcuts.ps1 -Desktop
+```
+
+```bash
+bash shortcuts.sh --desktop
+```
+
+只有本目录中已安装的组件才会创建快捷方式。每个快捷方式都会打开一个保持打开的终端：服务端通过 `start.ps1` / `start.sh` 及已保存的模型路径启动；客户端会询问要玩哪款游戏，任务与进程名取自 [client/config.json](client/config.json)。如果服务端运行在另一台机器上，请在用户环境变量中设置 `MODEL_API_URL`。GNOME 默认不显示桌面图标，可使用应用菜单中的入口。
+
+</details>
+
 <a id="output-format"></a>
 
 ## Special Token 与输出格式
@@ -310,6 +327,7 @@ Lumine 2 在 Qwen3.5 词表上新增了 5 个特殊 token。图像和对话轮�
 Lumine2/
 ├── README.md / README.zh-CN.md
 ├── LICENSE
+├── shortcuts.ps1 / shortcuts.sh  开始菜单与桌面快捷方式（使用应用图标）
 ├── docs/                         Logo · 应用图标（icon.svg、icon.png、icon.ico） · Teaser（teaser.jpg）
 ├── server/                       GPU 推理服务端（SASH）
 │   ├── docs/                     安装 · 配置 · 架构 · API
