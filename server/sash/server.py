@@ -23,6 +23,8 @@ Usage:
 """
 
 from sash import config
+from sash.autotune import apply_saved_settings
+apply_saved_settings()  # a saved `python -m sash.autotune` result; explicit variables win
 config.apply_defaults()
 
 import argparse
