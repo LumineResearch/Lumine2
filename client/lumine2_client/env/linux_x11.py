@@ -245,9 +245,9 @@ class Display:
             self._check()
             return bool(sent)
 
-    def stop_chord_pressed(self):
-        """Ctrl+F12 as the X server sees it: globally on X11, and under XWayland
-        only while an X11 window has keyboard focus."""
+    def stop_chord_pressed(self, key=KEY_F12):
+        """Ctrl+F12 (or Ctrl + another key) as the X server sees it: globally on
+        X11, and under XWayland only while an X11 window has keyboard focus."""
         keys = ctypes.create_string_buffer(32)
         with self._lock:
             self._check()
@@ -258,7 +258,7 @@ class Display:
             keycode = code + _X_KEYCODE_OFFSET
             return keys.raw[keycode >> 3] & (1 << (keycode & 7))
 
-        return bool((down(KEY_LEFTCTRL) or down(KEY_RIGHTCTRL)) and down(KEY_F12))
+        return bool((down(KEY_LEFTCTRL) or down(KEY_RIGHTCTRL)) and down(key))
 
     def monitors(self):
         """Monitor rectangles (x, y, width, height), primary first."""

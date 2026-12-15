@@ -144,7 +144,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
             logger.submit(record, record["observation_index"] + 1, action_index)
             records.popleft()
 
-    def launcher_paused():
+    def run_paused():
         return control is not None and control.paused
 
     def apply_instruction():
@@ -164,7 +164,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
     def submit_observation():
         nonlocal requests, requested_at, recenter_pointer
         game._check_stop()
-        if launcher_paused():
+        if run_paused():
             return None
         apply_instruction()
         try:
@@ -236,8 +236,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                 break
             except InputPaused:
                 # Paused before the start while the game was in the background:
-                # focus it once the launcher resumes.
-                while launcher_paused():
+                # focus it once the run is resumed.
+                while run_paused():
                     game._wait(0.05)
         with UserMouseGuard(pause_seconds=user_mouse_pause_secs) as mouse_guard:
             paused_by = None
@@ -245,14 +245,14 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
             while True:
                 game._check_stop()
                 logger.check()
-                pause = ("launcher" if launcher_paused() else
+                pause = ("control" if run_paused() else
                          "mouse" if mouse_guard.is_paused() else None)
                 if pause is not None:
                     if paused_by != pause:
                         paused_by = pause
-                        if pause == "launcher":
-                            print("[Paused by the launcher] Inputs released; waiting for resume.",
-                                  flush=True)
+                        if pause == "control":
+                            print("[Paused] Inputs released; waiting for Ctrl+F11 or a launcher's "
+                                  "'resume'.", flush=True)
                         else:
                             pause_ms = int(round(user_mouse_pause_secs * 1000))
                             print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
@@ -276,10 +276,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                     flush_records()
                     game._wait(0.02)
                     continue
-                elif paused_by == "launcher":
+                elif paused_by == "control":
                     paused_by = None
                     recenter_pointer = True
-                    print("[Resumed by the launcher] Focusing the game and continuing.", flush=True)
+                    print("[Resumed] Focusing the game and continuing.", flush=True)
                 elif paused_by == "mouse":
                     paused_by = None
                     print("[Resumed] User mouse idle; resuming control.", flush=True)

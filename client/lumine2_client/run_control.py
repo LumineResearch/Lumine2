@@ -1,6 +1,7 @@
-"""Pause, resume and instruction changes that a launcher sends while the client runs.
+"""Pause, resume and instruction changes while the client runs.
 
-With --stdin-commands, each line on standard input is one command:
+Ctrl+F11 pauses the run and resumes it. With --stdin-commands, a launcher sends
+commands instead, one per line on standard input:
 
   pause               release all inputs and send no requests until "resume"
   resume              continue; the game window is focused again first
@@ -14,7 +15,7 @@ MAX_LINE_BYTES = 64 * 1024
 
 
 class InputPaused(Exception):
-    """Raised inside the game environment when a launcher pauses the run.
+    """Raised inside the game environment when the run is paused.
 
     It ends a running action batch or a wait for the game's focus early, so
     that the run loop can release every input and wait for "resume".
@@ -22,7 +23,8 @@ class InputPaused(Exception):
 
 
 class RunControl:
-    """The state set by launcher commands, read by the run loop at every step."""
+    """The state set by the pause hotkey and by launcher commands, read by the
+    run loop at every step."""
 
     def __init__(self):
         # Shared with the game environment, which checks it in its focus waits
@@ -34,6 +36,14 @@ class RunControl:
     @property
     def paused(self):
         return self.pause_event.is_set()
+
+    def toggle_pause(self):
+        """Pause, or resume when paused; called for each press of Ctrl+F11."""
+        with self._lock:
+            if self.pause_event.is_set():
+                self.pause_event.clear()
+            else:
+                self.pause_event.set()
 
     def handle(self, line):
         """Apply one command line. Returns a message to print, or None."""

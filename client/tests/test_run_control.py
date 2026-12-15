@@ -5,6 +5,7 @@ import importlib
 import io
 import json
 import os
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import numpy as np
 
 from lumine2_client import cli
+from lumine2_client.env import stop_hotkey
 from lumine2_client.run import run_loop
 from lumine2_client.run_control import InputPaused, RunControl, split_lines
 
@@ -82,6 +84,75 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(cli.parse_args([*GAME]).stdin_commands)
 
 
+class PauseHotkeyTests(unittest.TestCase):
+    """Ctrl+F11 pauses and resumes without a launcher."""
+
+    def controller(self, held, on_pause_chord=None, asked=None):
+        def pressed(key="f12"):
+            if asked is not None:
+                asked.append(key)
+            return key in held
+
+        desktop = SimpleNamespace(stop_chord_reader=lambda: (pressed, lambda: None))
+        patcher = patch.object(stop_hotkey, "platform_modules", return_value=(desktop, None))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return stop_hotkey.StopController(on_pause_chord=on_pause_chord)
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 2
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return condition()
+
+    def test_toggle_pause_switches_between_paused_and_running(self):
+        control = RunControl()
+        control.toggle_pause()
+        self.assertTrue(control.paused)
+        control.handle("pause")  # a launcher command while paused changes nothing
+        self.assertTrue(control.paused)
+        control.toggle_pause()
+        self.assertFalse(control.paused)
+
+    def test_the_chord_toggles_once_per_press_and_does_not_stop_the_run(self):
+        held, control, presses = set(), RunControl(), []
+
+        def on_pause_chord():
+            presses.append(control.paused)
+            control.toggle_pause()
+
+        with self.controller(held, on_pause_chord) as stop:
+            held.add("f11")
+            self.assertTrue(self.wait_until(lambda: control.paused))
+            time.sleep(0.1)  # still held: many polls, one press
+            self.assertEqual(presses, [False])
+            held.clear()
+            time.sleep(0.05)
+            held.add("f11")
+            self.assertTrue(self.wait_until(lambda: not control.paused))
+            self.assertEqual(presses, [False, True])
+            self.assertFalse(stop.event.is_set())
+            held.add("f12")
+            self.assertTrue(stop.event.wait(2))
+
+    def test_only_the_stop_chord_is_read_without_a_pause_handler(self):
+        asked = []
+        with self.controller(set(), asked=asked):
+            self.assertTrue(self.wait_until(lambda: len(asked) >= 3))
+        self.assertEqual(set(asked), {"f12"})
+
+    def test_the_hotkey_pauses_a_run_started_without_a_launcher(self):
+        with patch.object(cli, "StopController") as controller, \
+                patch.object(cli, "RunControl") as run_control, \
+                redirect_stdout(io.StringIO()):
+            controller.return_value.__enter__.side_effect = KeyboardInterrupt
+            with tempfile.TemporaryDirectory() as folder:
+                cli.run_evaluation(run_loop, GAME + ["--execution-data-path",
+                                                     os.path.join(folder, "run.jsonl")])
+        self.assertEqual(controller.call_args.kwargs,
+                         {"on_pause_chord": run_control.return_value.toggle_pause})
+
+
 class StubDesktop:
     def __init__(self):
         self.foreground = 2
@@ -113,6 +184,20 @@ class EnvironmentPauseTests(unittest.TestCase):
         with self.assertRaises(InputPaused):
             env._wait_for_game_focus(10)
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_the_model_cannot_press_the_stop_and_pause_chords(self):
+        env = self.environment(None)
+        env.game_hwnd, env.active_keys, env.action_duration = None, set(), 0
+        env._focus_wait_seconds = 0
+        env._wait = lambda seconds: None
+        sent = []
+        game_env = importlib.import_module("lumine2_client.env.game_env")
+        inputs = SimpleNamespace(set_key=lambda key, down: sent.append((key, down)) or True)
+        patch.object(game_env, "inputs", inputs).start()
+        env._execute_one_step(((0, 0, 0), ["ctrl", "f11", "f12", "w"]))
+        self.assertEqual({key for key, down in sent if down}, {"ctrl", "w"})
+        env._execute_one_step(((0, 0, 0), ["f11"]))  # without Ctrl it is a normal key
+        self.assertIn(("f11", True), sent)
 
     def test_a_pause_ends_a_running_batch_and_nothing_changes_without_one(self):
         pause = threading.Event()
@@ -235,8 +320,8 @@ class RunLoopTests(unittest.TestCase):
         # The user may have moved the pointer while paused: it goes back into the game once.
         self.assertEqual(1, len(game.centered))
         self.assertGreater(game.centered[0], moments["resumed"])
-        self.assertIn("[Paused by the launcher]", output)
-        self.assertIn("[Resumed by the launcher]", output)
+        self.assertIn("[Paused] Inputs released", output)
+        self.assertIn("[Resumed] Focusing the game", output)
         self.assertIn("discarded", {record["action_status"] for record in records})
 
     def test_a_pause_during_a_batch_stops_it_after_the_current_slice(self):

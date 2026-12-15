@@ -351,10 +351,11 @@ def capslock_on():
 
 
 def stop_chord_reader():
-    """Return (pressed, close) for Ctrl+F12."""
+    """Return (pressed, close) for Ctrl+F12; pressed("f11") reads Ctrl+F11, the pause chord."""
     get_key_state = ctypes.windll.user32.GetAsyncKeyState
+    virtual_keys = {"f11": 0x7A, "f12": 0x7B}
 
-    def pressed():
-        return bool(get_key_state(0x11) & 0x8000 and get_key_state(0x7B) & 0x8000)
+    def pressed(key="f12"):
+        return bool(get_key_state(0x11) & 0x8000 and get_key_state(virtual_keys[key]) & 0x8000)
 
     return pressed, lambda: None
