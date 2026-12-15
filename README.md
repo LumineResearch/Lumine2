@@ -60,7 +60,19 @@
 
 ## Quick Start
 
-On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)). You can also skip WSL2 and run Server natively on Windows (see the [native Windows option](#native-windows-server); not yet fully tested across different hardware).
+<a id="native-windows-server"></a>
+<a id="remote-server"></a>
+
+**Choose your setup.** The steps below describe the default: one Windows PC with Server in WSL2. For another setup, follow its row.
+
+| Setup | Server | Client | Status | Steps |
+|---|---|---|---|---|
+| One Windows PC (default) | WSL2 | Windows | Supported | Steps 1–3 below |
+| One Windows PC, no WSL2 | Native Windows | Windows | Not yet fully tested across different hardware; if you run into problems, use the default setup | [Native Windows installation](server/docs/INSTALL.md#native-windows) instead of step 2 |
+| Windows PC + separate Linux GPU host (LAN or remote) | Linux, no WSL2 | Windows | Supported | Step 2 on the Linux host and step 3 on Windows with the host's address in `MODEL_API_URL`; see [deployment options](server/README.md#deployment) and [connection settings](client/docs/CONFIGURATION.md#connection) |
+| Linux desktop | Linux, local or remote | Linux (Wayland / X11) | Experimental | [Linux guide](client/docs/INSTALL.md#linux) instead of step 3 |
+
+On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.**
 
 <a id="prepare"></a>
 
@@ -117,30 +129,6 @@ For example: `KV_CACHE_DTYPE=bf16 bash start.sh --idle-reset-secs 3600`.
 
 </details>
 
-<a id="native-windows-server"></a>
-
-#### Optional: run Server natively on Windows (no WSL2; not yet fully tested across different hardware)
-
-Besides WSL2, Server can also run directly on Windows (RTX 50-series and RTX 40-series GPUs). No WSL2, Visual Studio or CUDA Toolkit is required; you only need a recent NVIDIA GPU driver and Python 3.13. After optimization, the native Windows path reaches inference speed comparable to the WSL2 path, but it has **not yet been fully tested across different hardware**. If you run into problems, use the WSL2 setup above instead.
-
-In **Windows PowerShell**, from the project's `server/` directory:
-
-```powershell
-# First-time environment setup
-py -3.13 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
-python -m pip install -e .
-python -m sash.check_install --smoke
-
-# Start the inference server (use the Windows path of your local model directory)
-$env:MODEL_PATH = "<path-to-model>"
-python -m sash.server --port 8000 --idle-reset-secs 3600
-```
-
-The first launch compiles and caches kernels, so it takes a little longer. As with WSL2, wait until the terminal shows **`Uvicorn running on ...:8000`**, keep that terminal open, then start Client in step 3. For full details, including installation with `uv`, cache directories and VRAM settings, see [Native Windows installation](server/docs/INSTALL.md#native-windows).
-
 <a id="play"></a>
 <a id="client-setup"></a>
 
@@ -181,53 +169,6 @@ Switch to the game window during the 5-second countdown. Press **Ctrl+F12** (glo
 - **Built-in game prompts:** [client/prompts/games/](client/prompts/games/) includes ready-to-use Chinese and English prompts for *Genshin Impact* (`genshin_impact_cn` / `genshin_impact_en`), *Cyberpunk 2077* (`cyberpunk_2077_cn` / `cyberpunk_2077_en`), and *Marvel’s Spider-Man 2* (`spider_man_2_cn` / `spider_man_2_en`). Filenames ending in `_en` automatically pair with English mode templates. Omit `--game` to choose interactively, or add your own `client/prompts/games/<game>.txt` following [adding a game](client/docs/CONFIGURATION.md#prompts).
 - **Defaults & modes:** Per-game instructions, process names, and release keys can be stored in [client/config.json](client/config.json) (CLI flags take priority). Client automatically adapts to Server’s Adaptive Thinking or Instant mode.
 - **Stopping & logs:** Stopping Client leaves Server running for your next session; press **Ctrl+C** in the Server terminal to release GPU memory. Execution logs are saved to `client/execution_data/` as JSONL files recording each step’s input frame, reasoning thought, executed keyboard/mouse actions, and timing, making it easy to replay, inspect, and debug runs. Note that long sessions can accumulate large log files; you can safely delete them if they are no longer needed.
-
-</details>
-
-<a id="remote-server"></a>
-
-<details>
-<summary>Optional: Windows client + separate Linux GPU server (no WSL2)</summary>
-
-On the remote Linux GPU host, install and start Server directly from `Lumine2/server/`:
-
-```bash
-bash install.sh --model-path /path/to/model
-bash start.sh --idle-reset-secs 3600
-```
-
-On Windows, install Client in `client/`, open your game, and point `MODEL_API_URL` to the server’s address and port:
-
-```powershell
-$env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
-.\.venv\Scripts\python.exe run.py `
-  --process-name "Cyberpunk2077.exe" `
-  --game "cyberpunk_2077_en" `
-  --instruction "Progress through the main storyline" `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
-```
-
-Replace `192.168.1.10:8000` with your server’s reachable address and port. See [connection settings](client/docs/CONFIGURATION.md#connection) and [deployment options](server/README.md#deployment) for details.
-
-</details>
-
-<details>
-<summary>Optional: Linux client (experimental)</summary>
-
-Client also runs on Linux desktops such as CachyOS and Bazzite, for games started through Proton/Wine or natively. In a terminal of your desktop session, install it and start it with the same arguments:
-
-```bash
-cd client
-bash install.sh
-export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
-./.venv/bin/python run.py \
-  --process-name "Cyberpunk2077.exe" \
-  --game "cyberpunk_2077_en" \
-  --instruction "Progress through the main storyline" \
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
-```
-
-On Wayland the desktop asks which monitor to share before the countdown. Requirements, permissions, focus tracking and the stop hotkey differ from Windows in a few points; see the [Linux guide](client/docs/INSTALL.md#linux).
 
 </details>
 
