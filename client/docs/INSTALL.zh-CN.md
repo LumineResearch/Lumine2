@@ -138,7 +138,7 @@ API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒�
 
 ## 5. 停止与日志
 
-按 **Ctrl+F12** 或 **Ctrl+C** 停止。客户端会释放模型控制的按键。
+按 **Ctrl+F12** 或 **Ctrl+C** 停止。客户端会释放模型控制的按键。按 **Ctrl+F11** 暂停：客户端会释放这些按键并停止发送请求，再按一次继续；暂停期间切换到其他窗口不会结束运行。继续时会重新聚焦游戏。游戏本身也会收到这次按键；暂停时间超过服务端的 `--idle-reset-secs` 后，模型会开始新会话。
 
 运行日志默认保存在 `execution_data/`，对应的服务配置保存在 `.server.jsonl` 文件中。
 
@@ -231,14 +231,14 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 | 画面捕获 | **KDE Plasma：** 通过 `org.kde.KWin.ScreenShot2` 捕获所选游戏窗口所在的显示器（窗口移到其他显示器时随之切换），不弹出屏幕共享对话框，`--monitor-index` 不起作用。若 KWin 拒绝，则与其他 Wayland 桌面一样使用 portal。设置 `CAPTURE_BACKEND=portal` 可强制使用 portal。该截图接口不需要确认，请仅在可信桌面上使用。**其他 Wayland 桌面：** 倒计时开始前，桌面会询问要共享哪块显示器，请选择显示游戏的那一块。该选择会记录在 `~/.local/state/lumine2-client/` 中，`--monitor-index` 不起作用。之后要更换显示器，请先删除 `~/.local/state/lumine2-client/screencast-restore-token`。捕获会包含该显示器上的所有窗口，因此请把客户端终端和其他窗口放在其他显示器上或将其最小化。**X11：** 直接捕获 X 服务器的画面，`--monitor-index` 用于选择显示器，主显示器排在第一位。 |
 | 窗口焦点 | 可以跟踪 X11 和 XWayland 窗口的焦点，Proton/Wine 游戏默认属于此类。原生 Wayland 窗口（包括嵌套的 gamescope）无法跟踪：此时客户端会拒绝启动，因为输入会持续发送给当前位于最前面的任意窗口。设置 `LUMINE_ALLOW_UNTRACKED_FOCUS=1` 可在有人值守的情况下继续运行。 |
 | 指针 | Linux 通过 X11 复位指针（同时避免触发 KDE 屏幕边缘热角；Mutter 等 Wayland 合成器可能忽略 `XWarpPointer`）；Windows 则将指针限制在可见客户区内，并在注入相对移动期间临时应用 `ClipCursor`。两端均可通过 `POINTER_CONFINE=0` 禁用。 |
-| 停止 | 在客户端终端按 **Ctrl+C** 始终有效。**Ctrl+F12** 在 X11/XWayland 窗口（例如游戏）拥有焦点时有效；如果你的用户有权读取键盘设备（`input` 用户组），它在所有窗口中都有效。启动时会打印当前属于哪种情况。 |
+| 停止 | 在客户端终端按 **Ctrl+C** 始终有效。**Ctrl+F12** 和 **Ctrl+F11**（暂停）在 X11/XWayland 窗口（例如游戏）拥有焦点时有效；如果你的用户有权读取键盘设备（`input` 用户组），它们在所有窗口中都有效。启动时会打印当前属于哪种情况。 |
 | 推荐设置 | 与 Windows 相同，使用 1080p 和 100% 显示缩放。这里不是关闭“增强指针精度”，而是把指针加速配置设为**平坦（flat）**并保持默认速度。客户端运行期间，虚拟鼠标会以 `Lumine2 virtual input` 的名称出现在桌面的鼠标设置中。 |
 
 <details>
 <summary>备注：进程名、停止热键与已知限制</summary>
 
 - **进程名：** 内核会把进程名截断为 15 个字符，因此 `ps` 显示的是 `Cyberpunk2077.e`；`config.json` 中请保留完整的可执行文件名。没有发布 `_NET_WM_PID` 的窗口会改用 `WM_CLASS` 或完全一致的标题来匹配。如果仍然找不到游戏窗口（例如 Flatpak 版 Steam，其游戏运行在独立的进程命名空间中），请从 `config.json` 中删除该游戏的 `process_name`，并在倒计时内手动切到游戏。
-- **让 Ctrl+F12 在所有窗口生效：** 执行 `sudo usermod -aG input "$USER"`，然后重新登录。在 Bazzite 等 Fedora Atomic 系统上，请先执行 `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`。该用户组的成员可以读取所有键盘输入，请自行判断是否适合你的机器。
+- **让 Ctrl+F12 和 Ctrl+F11 在所有窗口生效：** 执行 `sudo usermod -aG input "$USER"`，然后重新登录。在 Bazzite 等 Fedora Atomic 系统上，请先执行 `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`。该用户组的成员可以读取所有键盘输入，请自行判断是否适合你的机器。
 - **显示缩放：** 缩放不是 100% 时，捕获到的显示器画面会先缩放到其逻辑尺寸，再照常缩放到 1280×720。如果桌面没有报告显示器尺寸，画面会按原比例放入 1920×1080 的帧中并补上黑边，不会被拉伸。
 - **屏幕共享（portal）：** 通过桌面的指示器停止共享会结束画面捕获，客户端将以捕获错误退出。KDE Plasma 的 KWin 直接后端没有共享指示器，也没有确认对话框。
 

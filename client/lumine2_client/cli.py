@@ -18,7 +18,8 @@ from lumine2_client.run_control import RunControl, split_lines
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Manually open a game and run real-time evaluation. Press Ctrl+F12 to stop.")
+        description="Manually open a game and run real-time evaluation. Press Ctrl+F12 to stop, "
+                    "Ctrl+F11 to pause and resume.")
     parser.add_argument("--instruction",
                         help="Task instruction; overrides games.<game>.instruction and "
                              "default_instruction in config.json")
@@ -51,7 +52,8 @@ def parse_args(argv=None):
                              "the client (a launcher) can stop it on any system; requires --game")
     parser.add_argument("--stdin-commands", action="store_true",
                         help="With --stop-on-stdin-close, also read commands from standard input, one "
-                             "per line: 'pause' (release all inputs until 'resume'), 'resume', and "
+                             "per line: 'pause' (release all inputs until 'resume', like Ctrl+F11), "
+                             "'resume', and "
                              "'instruction TEXT' (TEXT is the instruction from the next request on; "
                              "without TEXT, the original one)")
     args = parser.parse_args(argv)
@@ -212,13 +214,15 @@ def run_evaluation(run_loop, argv=None):
     )
     save_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Execution log: {save_path.resolve()}", flush=True)
-    print("Press Ctrl+F12 to stop at any time (Ctrl+C also works).", flush=True)
+    print("Press Ctrl+F12 to stop at any time (Ctrl+C also works). Ctrl+F11 pauses and resumes.",
+          flush=True)
+    control = RunControl()
     try:
-        with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client:
-            control = RunControl() if args.stdin_commands else None
+        with StopController(on_pause_chord=control.toggle_pause) as stop, \
+                make_model_client(endpoint=args.model_api_url) as client:
             if args.stop_on_stdin_close:
                 stop_when_closed(args.stop_descriptor, stop.event,
-                                 None if control is None else _command_handler(control))
+                                 _command_handler(control) if args.stdin_commands else None)
             server_config = stop.call(client.check_server_config, log_path=save_path)
             prompt = load_prompt(args.game, client.mode)
             history_rounds = server_config.get("reasoning_history_rounds")
@@ -232,7 +236,7 @@ def run_evaluation(run_loop, argv=None):
                                       monitor_index=args.monitor_index, stop_event=stop.event,
                                       process_name=args.process_name, window_id=args.window_id,
                                       crop_to_window=crop_to_window,
-                                      pause_event=None if control is None else control.pause_event)
+                                      pause_event=control.pause_event)
 
             # Linux asks for screen-sharing consent, which must not eat into the
             # countdown or cover the game; Windows starts capture afterwards.

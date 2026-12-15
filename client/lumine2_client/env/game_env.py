@@ -104,7 +104,7 @@ class ActionTimer:
 
 
 class GeneralGameEnv(gym.Env):
-    # Set by a launcher's "pause" (--stdin-commands): focus waits and running
+    # Set by Ctrl+F11 or a launcher's "pause" (--stdin-commands): focus waits and running
     # batches end with InputPaused instead of continuing.
     pause_event = None
 
@@ -375,7 +375,7 @@ class GeneralGameEnv(gym.Env):
 
     def center_pointer(self):
         """Place the pointer in the game window: before the first action, and after a
-        launcher's pause, during which the user may have moved it anywhere."""
+        pause, during which the user may have moved it anywhere."""
         center = getattr(desktop, "center_pointer", None)
         if center is not None:
             center(self.game_hwnd)
@@ -455,7 +455,7 @@ class GeneralGameEnv(gym.Env):
         while True:
             self._check_stop()
             # A paused run does not need the focus back; switching away to
-            # pause from a launcher must not end the run after 10 seconds.
+            # another window while paused must not end the run after 10 seconds.
             self._check_paused()
             if not desktop.window_exists(self.game_hwnd):
                 raise RuntimeError("The selected game window has closed")
@@ -554,9 +554,9 @@ class GeneralGameEnv(gym.Env):
         started = time.monotonic()
         focus_wait_before = self._focus_wait_seconds
         desired = {key if key in MOUSE_BUTTON_MAPPING else key.lower() for key in keys}
-        # Reserve the stop chord for the operator.
+        # Reserve the stop and pause chords for the operator.
         if desired & {"ctrl", "ctrlleft", "ctrlright"}:
-            desired.discard("f12")
+            desired -= {"f11", "f12"}
         self._release_keys(self.active_keys - desired)
         # Real-time handoffs preserve held keys/buttons without sending a new
         # down event. Paused callers retain their existing repeat behavior.

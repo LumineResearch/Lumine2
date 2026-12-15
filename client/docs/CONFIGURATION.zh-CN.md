@@ -234,7 +234,7 @@
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--stdin-commands</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">与 <code>--stop-on-stdin-close</code> 同时使用：从标准输入逐行读取命令。<code>pause</code> 松开所有按键，在收到 <code>resume</code> 之前不再发送请求；暂停期间切换到其他窗口不会结束运行。<code>instruction TEXT</code> 从下一次请求起替换任务指令，单独的 <code>instruction</code> 恢复原指令。更换指令后，或暂停时间超过服务端的 <code>--idle-reset-secs</code>（默认 10 秒）时，服务端会开始新的会话</td>
+      <td valign="top" style="overflow-wrap: anywhere;">与 <code>--stop-on-stdin-close</code> 同时使用：从标准输入逐行读取命令。<code>pause</code> 松开所有按键，在收到 <code>resume</code> 之前不再发送请求，与 Ctrl+F11 热键相同；暂停期间切换到其他窗口不会结束运行。<code>instruction TEXT</code> 从下一次请求起替换任务指令，单独的 <code>instruction</code> 恢复原指令。更换指令后，或暂停时间超过服务端的 <code>--idle-reset-secs</code>（默认 10 秒）时，服务端会开始新的会话</td>
       <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
     </tr>
   </tbody>
