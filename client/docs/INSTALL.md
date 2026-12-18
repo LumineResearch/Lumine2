@@ -244,6 +244,35 @@ For a Proton/Wine game, `--process-name` is the same Windows executable name as 
 
 </details>
 
+<a id="macos"></a>
+
+## macOS (experimental)
+
+The client also runs on macOS, for native games and games started through compatibility layers such as CrossOver. The Server needs an NVIDIA GPU, so it runs on another machine (see [Connect](#step-2)). This backend was tested on GitHub's macOS 15 and 26 runners with stand-in windows, not yet with a real game: please report what works and what does not.
+
+**Requirements:** macOS 15 or later (older versions are untested) · Python 3.10+ · the **Screen Recording** and **Accessibility** permissions for the terminal app that starts the client.
+
+### Install
+
+```bash
+cd client
+bash install.sh
+```
+
+The installer prepares `client/.venv` like `install.ps1`, then checks both permissions and names the missing ones (System Settings → Privacy & Security). After allowing a permission, quit and reopen the terminal app.
+
+| Topic | macOS behavior |
+|---|---|
+| Screen capture | ScreenCaptureKit captures the display chosen with `--monitor-index` (1 = main display) at its size in points, cursor included. Keep the client terminal off that display. |
+| Input | Keyboard and mouse events are posted through Quartz. Relative mouse movement keeps the pointer on the current display and passes the raw delta to games that hide the cursor. Games that read the mouse or keyboard directly from the hardware may not see these events. |
+| Focus | The client reads and changes the window in front through Accessibility. `--process-name` matches the name of the game's executable (`ps -cx` lists it); `--window-id` takes a CGWindowID. |
+| Stopping | **Ctrl+C** in the client terminal always works. **Ctrl+F12** works in every window; where F12 is a media key, press **Ctrl+Fn+F12**. |
+| Recommended settings | A 1920×1080 display mode ("looks like" in System Settings → Displays) and default mouse speed, as on Windows. |
+
+Right before each key or mouse event, the client checks again that the game window has the focus. An event built while you switch apps is dropped, and input pauses as on the other systems. The check and macOS's global delivery are still two steps, so an event can reach the other app if the focus changes between them; stop the client before you switch apps on purpose.
+
+To test focus and Retina capture without a server, run `.venv/bin/python tests/macos_focus_smoke.py` from `client/`. The opt-in check opens two windows, captures the primary display in memory and sends tagged mouse motion. Keep the mouse still until the windows close.
+
 ## If a Step Fails
 
 | Step | Problem | What to check |
@@ -253,3 +282,4 @@ For a Proton/Wine game, `--process-name` is the same Windows executable name as 
 | [04](#step-4) | Game is not focused | Check `process_name` or switch to the game manually during the countdown |
 | [05](#step-5) | Run logs not found | Check the log path printed at startup; logs and server settings default to `execution_data/` |
 | [Linux](#linux) | Capture or input does not start | Rerun `install.sh` and resolve its desktop warnings; the error names the missing GStreamer part or the `/dev/uinput` permission |
+| [macOS](#macos) | No picture or no input | Rerun `install.sh`; allow Screen Recording and Accessibility for the terminal app, then reopen it |

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lumine2-client"
 version = "0.1.0"
-description = "Real-time evaluation of game-playing models on Windows and Linux PC games."
+description = "Real-time evaluation of game-playing models on Windows, Linux and macOS PC games."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -20,11 +20,16 @@ dependencies = [
     "pywin32>=306; sys_platform == 'win32'",
     "windows-capture>=2.0,<3; sys_platform == 'win32'",
     "jeepney>=0.8; sys_platform == 'linux'",
+    "pyobjc-framework-Quartz>=10.3; sys_platform == 'darwin'",
+    "pyobjc-framework-ScreenCaptureKit>=10.3; sys_platform == 'darwin'",
+    "pyobjc-framework-CoreMedia>=10.3; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10.3; sys_platform == 'darwin'",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
