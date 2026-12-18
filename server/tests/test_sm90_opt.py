@@ -365,7 +365,14 @@ class SM90OptTests(unittest.TestCase):
         kl = (p_bf * (torch.log(p_bf.clamp(min=1e-12)) - torch.log(p_f8.clamp(min=1e-12)))).sum(dim=-1).mean().item()
         self.assertLess(kl, 5e-4)
 
-    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    @unittest.skipUnless(
+        torch.cuda.is_available()
+        and (
+            getattr(torch.version, "hip", None) is not None
+            or torch.cuda.get_device_capability(0) >= (8, 9)
+        ),
+        "FP8 _scaled_mm requires SM >= 8.9 or ROCm MI300+",
+    )
     def test_sm90_vit_blocks_forward_parity_and_cuda_graph(self):
         patcher = patch.dict("os.environ", {}, clear=False)
         patcher.start()
