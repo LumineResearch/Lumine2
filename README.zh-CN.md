@@ -60,7 +60,19 @@
 
 ## 快速开始
 
-以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。也可以不装 WSL2，直接在 Windows 上原生运行 Server（见[原生 Windows 方案](#native-windows-server)，尚未在各型号机器上经过充分测试）。
+<a id="native-windows-server"></a>
+<a id="remote-server"></a>
+
+**选择部署方式。** 下文步骤对应默认方案：单台 Windows 电脑，Server 运行在 WSL2 中。其他方案请按对应行操作。
+
+| 部署方式 | Server | Client | 状态 | 步骤 |
+|---|---|---|---|---|
+| 单台 Windows 电脑（默认） | WSL2 | Windows | 支持 | 下文第 1–3 步 |
+| 单台 Windows 电脑，不装 WSL2 | 原生 Windows | Windows | 尚未在各型号机器上经过充分测试；如遇问题，建议改用默认方案 | 用[原生 Windows 安装](server/docs/INSTALL.zh-CN.md#native-windows)代替第 2 步 |
+| Windows 电脑 + 独立 Linux GPU 服务器（局域网或远程） | Linux，无需 WSL2 | Windows | 支持 | 在 Linux 服务器上执行第 2 步，在 Windows 上执行第 3 步，并将 `MODEL_API_URL` 指向服务器地址；详见[部署方式说明](server/README.zh-CN.md#deployment)与[连接配置](client/docs/CONFIGURATION.zh-CN.md#connection) |
+| Linux 桌面 | Linux，本机或远程 | Linux（Wayland / X11） | 实验性 | 用 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)代替第 3 步 |
+
+以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。**
 
 <a id="prepare"></a>
 
@@ -117,30 +129,6 @@ KV_CACHE_DTYPE=bf16
 
 </details>
 
-<a id="native-windows-server"></a>
-
-#### 可选：在原生 Windows 上运行 Server（无需 WSL2，尚未在各型号机器上经过充分测试）
-
-除 WSL2 外，Server 也可以直接在 Windows 上运行（支持 RTX 50 系与 RTX 40 系显卡），无需安装 WSL2、Visual Studio 或 CUDA Toolkit，只需较新的 NVIDIA 显卡驱动和 Python 3.13。经过优化后，原生 Windows 方案的推理速度与 WSL2 方案相当，但目前**尚未在各型号机器上经过充分测试**；如遇问题，建议改用上面的 WSL2 方案。
-
-在项目 `server/` 目录的 **Windows PowerShell** 中执行：
-
-```powershell
-# 首次安装环境
-py -3.13 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
-python -m pip install -e .
-python -m sash.check_install --smoke
-
-# 启动推理服务（填入本地模型目录的 Windows 路径）
-$env:MODEL_PATH = "<path-to-model>"
-python -m sash.server --port 8000 --idle-reset-secs 3600
-```
-
-首次启动需要编译并缓存 kernel，耗时会稍长。同样等到终端出现 **`Uvicorn running on ...:8000`** 后保持此终端运行，再按第 3 步启动 Client。完整说明（包括 `uv` 安装方式、缓存目录和显存设置）见[原生 Windows 安装与测试](server/docs/INSTALL.zh-CN.md#native-windows)。
-
 <a id="play"></a>
 <a id="client-setup"></a>
 
@@ -181,53 +169,6 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 - **内置提示词：** [client/prompts/games/](client/prompts/games/) 内置了《原神》（`genshin_impact_cn` / `genshin_impact_en`）、《赛博朋克 2077》（`cyberpunk_2077_cn` / `cyberpunk_2077_en`）和《漫威蜘蛛侠 2》（`spider_man_2_cn` / `spider_man_2_en`）的中英文 system prompt（`--game` 需与去掉 `.txt` 后的文件名一致；省略 `--game` 可交互选择）。如需游玩其他游戏，可按[新增游戏指南](client/docs/CONFIGURATION.zh-CN.md#prompts)编写 `client/prompts/games/<游戏名>.txt`。
 - **配置文件与模式自动适配：** 默认任务、进程名和交接释放按键可预先保存在 [client/config.json](client/config.json)（命令行参数优先）。客户端会自动匹配服务端的 Adaptive Thinking 或 Instant 模式。
 - **停止与日志：** 停止 Client 后 Server 仍会保持就绪，方便直接开启下一次测试；需释放显存时在 Server 终端按 **Ctrl+C**。运行日志以 JSONL 格式保存在 `client/execution_data/`，完整记录每一步的输入画面、模型思考、键鼠动作及耗时信息，方便后续回看、分析与调试；但长时间运行会累积较大的日志文件，若不需要可直接删除。
-
-</details>
-
-<a id="remote-server"></a>
-
-<details>
-<summary>可选：Windows 客户端 + 独立 Linux GPU 服务器（无需 WSL2）</summary>
-
-在远端 Linux GPU 服务器的 `Lumine2/server/` 目录直接安装并启动服务：
-
-```bash
-bash install.sh --model-path /path/to/model
-bash start.sh --idle-reset-secs 3600
-```
-
-在 Windows 端完成 `client/` 安装并打开游戏后，将 `MODEL_API_URL` 指向远端服务器地址与端口：
-
-```powershell
-$env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
-.\.venv\Scripts\python.exe run.py `
-  --process-name "Cyberpunk2077.exe" `
-  --game "cyberpunk_2077_cn" `
-  --instruction "推进游戏主线剧情" `
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
-```
-
-将 `192.168.1.10:8000` 替换为服务器实际可访问地址与端口。详见[连接配置](client/docs/CONFIGURATION.zh-CN.md#connection)与[部署方式说明](server/README.zh-CN.md#deployment)。
-
-</details>
-
-<details>
-<summary>可选：Linux 客户端（实验性）</summary>
-
-Client 也可以在 CachyOS、Bazzite 等 Linux 桌面上运行，支持通过 Proton/Wine 启动的游戏和原生游戏。在桌面会话的终端中安装，并用相同的参数启动：
-
-```bash
-cd client
-bash install.sh
-export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
-./.venv/bin/python run.py \
-  --process-name "Cyberpunk2077.exe" \
-  --game "cyberpunk_2077_cn" \
-  --instruction "推进游戏主线剧情" \
-  --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
-```
-
-在 Wayland 下，桌面会在倒计时前询问要共享哪块显示器。运行环境、权限、焦点跟踪和停止热键与 Windows 有几处不同，详见 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)。
 
 </details>
 
