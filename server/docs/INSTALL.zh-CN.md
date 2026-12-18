@@ -37,11 +37,11 @@ bash start.sh --idle-reset-secs 3600
 
 | 项目 | 要求 |
 |---|---|
-| 系统 | Linux `x86_64`（含 WSL2），或 **Windows `x64`**（原生 `win_amd64` portable 路径） |
+| 系统 | Linux `x86_64`（含 WSL2）、Linux `aarch64`（DGX Spark，实验性），或 **Windows `x64`**（原生 `win_amd64` portable 路径） |
 | Python | 3.13 |
 | CUDA Toolkit | Linux/WSL2：13.0 / 13.3（含 `nvcc`） · 原生 Windows：**无需安装**（官方 PyPI wheel 与 `triton-windows` 自带工具链） |
 | 编译工具 | Linux/WSL2：C++ 编译器、Python 头文件 · 原生 Windows：**无需安装**（零 C++/CUDA 扩展编译） |
-| GPU | NVIDIA RTX 50 系（Blackwell SM120）、H100（Hopper SM90），或 **RTX 40 系（Ada SM89）** |
+| GPU | NVIDIA RTX 50 系（Blackwell SM120）、H100（Hopper SM90）、**RTX 40 系（Ada SM89）**，或 DGX Spark GB10（SM121，实验性） |
 | 显存 | 默认 128K 上下文建议至少 16 GB（16 GB 显卡与游戏同跑时可设 `MAX_LEN=32768`），优先 24 GB |
 
 ```bash
@@ -175,6 +175,18 @@ python -m sash.check_install --smoke
 > **完成标志**
 >
 > 命令正常退出，输出包含 `"gpu_smoke": "passed"`。
+
+<a id="linux-aarch64"></a>
+
+### Linux `aarch64` / DGX Spark（GB10，SM121）——实验性，尚未在真机上测试
+
+`install.sh` 也可在搭载 SM121 GPU 的 Linux `aarch64` 主机（如 DGX Spark）上运行。`flash-attn` 与 `causal-conv1d` 没有 `aarch64` 预编译包，安装程序会从源码编译；在 SM121 上只为 SM120 编译 FlashAttention（`FLASH_ATTN_CUDA_ARCHS=120`；按 CUDA 次版本兼容规则，SM120 二进制可在 SM121 上运行），仍可能需要约一小时。运行时 SM121 跳过 SM120 CuTeDSL 预填充，改用与 SM89 相同的 Triton FP8 预填充。DGX Spark 的 128 GB 内存由 CPU 与 GPU 共享，内存带宽（273 GB/s）远低于 RTX 5090（1.8 TB/s），每步会更慢。
+
+```bash
+MAX_JOBS=8 bash install.sh --model-path /path/to/Lumine2-EN
+```
+
+请在 [issue #35](https://github.com/LumineResearch/Lumine2/issues/35) 中反馈结果，并附上 `python -m sash.bench --smoke --json-out bench_report.json` 的输出。
 
 <a id="native-windows"></a>
 
