@@ -22,6 +22,8 @@ ALLOW_UNTRACKED_FOCUS = "LUMINE_ALLOW_UNTRACKED_FOCUS"
 # A lost X server may come back (a compositor restarts XWayland on demand), but
 # connecting must not be retried on every focus poll.
 X11_RETRY_SECONDS = 2.0
+# How long the compositor may take to hand an absolute pointer move to XWayland.
+POINTER_PLACE_SECONDS = 0.25
 
 _display = None
 _display_retry_at = 0.0
@@ -58,10 +60,17 @@ def close_display():
 
 def open_input():
     linux_input.open_device()
+    if _wayland() and os.environ.get("POINTER_CONFINE") != "0":
+        # Created now so that it has settled before the first placement.
+        linux_input.open_pointer()
 
 
 def close_input():
     linux_input.close_device()
+
+
+def _wayland():
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
 
 
 def start_capture(monitor_index, **callbacks):
@@ -155,21 +164,47 @@ _warp_warning = False
 
 
 def _warp_checked(display, x, y):
-    """Warp and verify it; Mutter/wlroots may ignore XWarpPointer."""
+    """Move the pointer to (x, y) and verify it.
+
+    Under Wayland, XWayland applies XWarpPointer only while the pointer is over
+    one of its own windows. After a click on a launcher (a native Wayland
+    window), the pointer would stay there, on whatever monitor that is. The
+    absolute virtual pointer is placed by the compositor instead, wherever the
+    pointer is; XWarpPointer remains for X11 sessions and as the fallback.
+    """
     global _warp_warning
-    display.warp_pointer(x, y)
-    try:
-        actual = display.pointer_position()
-    except RuntimeError:
-        return False
-    if (actual[0], actual[1]) != (x, y):
-        if not _warp_warning:
-            _warp_warning = True
-            print("Warning: the desktop ignored XWarpPointer; pointer confinement is "
-                  "unavailable. Set POINTER_CONFINE=0 to disable this check, or disable "
-                  "screen-edge hot corners.", flush=True)
-        return False
-    return True
+    placed = False
+    if _wayland():
+        try:
+            monitors = display.monitors()
+            if monitors:
+                left = min(m[0] for m in monitors)
+                top = min(m[1] for m in monitors)
+                width = max(m[0] + m[2] for m in monitors) - left
+                height = max(m[1] + m[3] for m in monitors) - top
+                placed = bool(linux_input.place_pointer(x, y, (left, top, width, height)))
+        except (OSError, RuntimeError):
+            placed = False
+    if not placed:
+        display.warp_pointer(x, y)
+    # A compositor passes an absolute move on to XWayland a moment later.
+    deadline = time.monotonic() + (POINTER_PLACE_SECONDS if placed else 0)
+    while True:
+        try:
+            actual = display.pointer_position()
+        except RuntimeError:
+            return False
+        if (actual[0], actual[1]) == (x, y):
+            return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    if not _warp_warning:
+        _warp_warning = True
+        print("Warning: the desktop ignored the pointer placement; pointer confinement is "
+              "unavailable. Set POINTER_CONFINE=0 to disable this check, or disable "
+              "screen-edge hot corners.", flush=True)
+    return False
 
 
 def center_pointer(window):
