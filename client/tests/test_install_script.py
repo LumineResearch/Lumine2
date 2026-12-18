@@ -200,6 +200,53 @@ target.chmod(0o755)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.log.exists())
 
+    def without_curl_or_uv(self):
+        """A PATH of basic commands without curl, wget or uv (a fresh desktop)."""
+        shutil.rmtree(self.client / '.venv')
+        system = self.root / 'system'
+        system.mkdir()
+        for name in ('bash', 'sh', 'cat', 'chmod', 'cp', 'cut', 'dirname', 'env', 'grep', 'head',
+                     'mkdir', 'rm', 'sed', 'tail', 'tr', 'uname'):
+            found = shutil.which(name)
+            if found:
+                (system / name).symlink_to(found)
+        return f'{self.tools}:{system}'
+
+    def test_uv_is_downloaded_with_wget_when_curl_is_missing(self):
+        # Fresh Ubuntu 26.04 desktops have wget, but neither curl nor uv.
+        path = self.without_curl_or_uv()
+        template = self.root / 'python-shim'
+        template.write_text(self.template)
+        fake_uv = self.root / 'uv-shim'
+        fake_uv.write_text(f'#!{sys.executable}\n' + '''import os, sys
+from pathlib import Path
+target = Path(sys.argv[5]) / 'bin/python'
+target.parent.mkdir(parents=True)
+target.write_text(Path(os.environ['PYTHON_TEMPLATE']).read_text())
+target.chmod(0o755)
+''')
+        # The downloaded "installer" puts uv where install.sh asks for it.
+        self.tool('wget', '''import json, os, sys
+with open(os.environ['CALL_LOG'], 'a') as f:
+    f.write(json.dumps({'wget': sys.argv[1:]}) + '\\n')
+target = sys.argv[sys.argv.index('-O') + 1]
+with open(target, 'w') as f:
+    f.write('mkdir -p "$UV_INSTALL_DIR" && cp "$UV_SHIM" "$UV_INSTALL_DIR/uv" && chmod +x "$UV_INSTALL_DIR/uv"\\n')
+''')
+        result = self.run_sh(PATH=path, PYTHON_TEMPLATE=str(template), UV_SHIM=str(fake_uv))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        downloads = [call['wget'] for call in self.calls() if 'wget' in call]
+        self.assertEqual(len(downloads), 1)
+        self.assertIn('https://astral.sh/uv/install.sh', downloads[0])
+        self.assertTrue((self.client / '.install-cache/uv/uv').exists())
+        self.assertTrue(self.python.exists())
+
+    def test_without_curl_and_wget_the_installer_names_both(self):
+        result = self.run_sh(PATH=self.without_curl_or_uv())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('curl or wget is needed to download uv', result.stderr)
+        self.assertFalse(self.log.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

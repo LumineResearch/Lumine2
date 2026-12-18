@@ -38,8 +38,14 @@ if [[ ! -e "$APP_DIR/.venv" ]]; then
         UV_BIN=$(command -v uv)
     else
         # Keep bootstrap tools in a local cache without modifying the user's PATH.
-        command -v curl >/dev/null || fail 'curl is needed to download uv. Install curl or uv, then rerun install.sh.'
-        curl --fail --location --retry 3 https://astral.sh/uv/install.sh -o "$CACHE_DIR/install-uv.sh"
+        # Ubuntu 26.04 desktops ship wget but not curl; the uv installer accepts either.
+        if command -v curl >/dev/null; then
+            curl --fail --location --retry 3 https://astral.sh/uv/install.sh -o "$CACHE_DIR/install-uv.sh"
+        elif command -v wget >/dev/null; then
+            wget --tries=3 -O "$CACHE_DIR/install-uv.sh" https://astral.sh/uv/install.sh
+        else
+            fail 'curl or wget is needed to download uv. Install one of them, or uv, then rerun install.sh.'
+        fi
         UV_INSTALL_DIR="$CACHE_DIR/uv" UV_NO_MODIFY_PATH=1 sh "$CACHE_DIR/install-uv.sh"
         UV_BIN="$CACHE_DIR/uv/uv"
     fi
