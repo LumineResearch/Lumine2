@@ -233,6 +233,8 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 
 <a id="output-format"></a>
 <a id="action-space"></a>
+<a id="special-token-与输出格式"></a>
+<a id="动作空间与按键"></a>
 
 ## 输出格式与动作空间
 

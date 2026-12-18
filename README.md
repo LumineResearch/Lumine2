@@ -233,6 +233,8 @@ On Wayland the desktop asks which monitor to share before the countdown. Require
 
 <a id="output-format"></a>
 <a id="action-space"></a>
+<a id="special-tokens--output-format"></a>
+<a id="action-space--controls"></a>
 
 ## Output Format & Action Space
 
