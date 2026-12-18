@@ -399,6 +399,8 @@ bash start.sh --port 8000
 
 同机游戏与模型共享显存；如果启动时显存不足，可尝试 `MAX_LEN=32768 bash start.sh --idle-reset-secs 3600`，然后在 Windows 中用 Python 启动客户端连接此服务。服务输出显示在当前终端；从 `client/` 启动时，客户端日志保存在 `client/execution_data/`。
 
+如需让服务端按本机 GPU 选择 KV 缓存精度与容量，请先停止服务并关闭游戏，再在本目录运行 `.venv/bin/python -m sash.autotune`（原生 Windows：`.venv-windows\Scripts\python.exe -m sash.autotune`），并使用与启动服务时相同的 `CUDA_VISIBLE_DEVICES`。它先测试 128K 的 BF16 KV，再依次测试 128K、96K、64K 和 32K 的 FP8 KV（32K 另测 `PINNED_EMBED_OFFLOAD=1`），保留第一个能空出 6 GB 显存（`--reserve-gib`）且在完整上下文下 170 ms 内完成动作回合（`--target-ms 200` 减去 `--headroom-ms 30`，p95，仅计服务端）的配置。之后启动时，`.install-cache/tuned.json` 中保存的结果会应用到你未自行设置的变量；`--clear` 可删除该结果。
+
 </details>
 
 <details>

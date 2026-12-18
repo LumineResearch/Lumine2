@@ -399,6 +399,8 @@ For later sessions, run `bash start.sh --idle-reset-secs 3600` in this directory
 
 The game and model share VRAM on one PC. If startup runs out of memory, try `MAX_LEN=32768 bash start.sh --idle-reset-secs 3600`, then run Client with Python on Windows to connect to that service. Server output appears in the current terminal; when launched from `client/`, Client saves logs in `client/execution_data/`.
 
+To let the server pick the KV cache precision and capacity for your GPU, stop it, close the game and run `.venv/bin/python -m sash.autotune` in this directory (native Windows: `.venv-windows\Scripts\python.exe -m sash.autotune`) with the same `CUDA_VISIBLE_DEVICES` you start the server with. It benchmarks BF16 KV at 128K, then FP8 KV at 128K, 96K, 64K and 32K (at 32K also with `PINNED_EMBED_OFFLOAD=1`), and keeps the first setting that leaves 6 GB of VRAM free (`--reserve-gib`) and answers action turns within 170 ms at full context (`--target-ms 200` minus `--headroom-ms 30`, p95, server only). Later starts apply the result saved in `.install-cache/tuned.json` to every variable you have not set yourself; `--clear` removes it.
+
 </details>
 
 <details>
