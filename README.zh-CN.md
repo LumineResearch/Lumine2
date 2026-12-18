@@ -70,7 +70,7 @@
 | 单台 Windows 电脑（默认） | WSL2 | Windows | 支持 | 下文第 1–3 步 |
 | 单台 Windows 电脑，不装 WSL2 | 原生 Windows | Windows | 尚未在各型号机器上经过充分测试；如遇问题，建议改用默认方案 | 用[原生 Windows 安装](server/docs/INSTALL.zh-CN.md#native-windows)代替第 2 步 |
 | Windows 电脑 + 独立 Linux GPU 服务器（局域网或远程） | Linux，无需 WSL2 | Windows | 支持 | 在 Linux 服务器上执行第 2 步，在 Windows 上执行第 3 步，并将 `MODEL_API_URL` 指向服务器地址；详见[部署方式说明](server/README.zh-CN.md#deployment)与[连接配置](client/docs/CONFIGURATION.zh-CN.md#connection) |
-| Linux 桌面 | Linux，本机或远程 | Linux（Wayland / X11） | 实验性 | 用 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)代替第 3 步 |
+| Linux 桌面 | Linux，本机或远程 | Linux（Wayland / X11） | 实验性 | 用 [Linux 指南](client/docs/INSTALL.zh-CN.md#linux)代替第 3 步。若连接远程服务器，请将 `MODEL_API_URL` 中的 `127.0.0.1` 替换为服务器的 IP 地址或主机名。 |
 
 以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。**
 
@@ -87,7 +87,7 @@ cd Lumine2
 
 - **显卡驱动：** 安装支持 CUDA on WSL 的 [NVIDIA Windows 驱动](https://docs.nvidia.com/cuda/wsl-user-guide/index.html)（**切勿**在 WSL2 内单独安装 Linux 显卡驱动）。同机部署时游戏与推理共享显存，容量说明见[环境与显存说明](server/docs/INSTALL.zh-CN.md#step-1)。
 - **模型权重：** 从 Hugging Face 下载 [Lumine2](https://huggingface.co/LumineResearch/Lumine2) 或 [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN)，安装 Server 时填入模型所在目录。Lumine2 是技术报告中的模型，报告中的所有结果均来自它，即使游戏界面为英文通常也用中文思考；Lumine2-EN 训练配方和数据相同，但提高了英文数据比例，搭配英文 system prompt 和英文 HUD 时用英文思考，尚未像 Lumine2 那样经过全面评测，更推荐英语用户使用。两者共用同一套 Server 与 Client。例如使用 Hugging Face CLI（需先安装 `huggingface_hub`）：`hf download LumineResearch/Lumine2 --local-dir ~/models/Lumine2`。
-- **WSL2（仅单机部署需要）：** 在**管理员权限的 Windows PowerShell** 中执行（已有 Ubuntu 24.04 / WSL2 可跳过）：
+- **WSL2（仅默认方案需要）：** 在**管理员权限的 Windows PowerShell** 中执行（已有 Ubuntu 24.04 / WSL2 可跳过）：
 
 ```powershell
 wsl --install -d Ubuntu-24.04

@@ -70,7 +70,7 @@
 | One Windows PC (default) | WSL2 | Windows | Supported | Steps 1–3 below |
 | One Windows PC, no WSL2 | Native Windows | Windows | Not yet fully tested across different hardware; if you run into problems, use the default setup | [Native Windows installation](server/docs/INSTALL.md#native-windows) instead of step 2 |
 | Windows PC + separate Linux GPU host (LAN or remote) | Linux, no WSL2 | Windows | Supported | Step 2 on the Linux host and step 3 on Windows with the host's address in `MODEL_API_URL`; see [deployment options](server/README.md#deployment) and [connection settings](client/docs/CONFIGURATION.md#connection) |
-| Linux desktop | Linux, local or remote | Linux (Wayland / X11) | Experimental | [Linux guide](client/docs/INSTALL.md#linux) instead of step 3 |
+| Linux desktop | Linux, local or remote | Linux (Wayland / X11) | Experimental | Follow the [Linux guide](client/docs/INSTALL.md#linux) instead of step 3. For a remote server, replace `127.0.0.1` in `MODEL_API_URL` with the server's IP address or hostname. |
 
 On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.**
 
@@ -87,7 +87,7 @@ cd Lumine2
 
 - **GPU driver:** Install an [NVIDIA Windows driver with CUDA on WSL support](https://docs.nvidia.com/cuda/wsl-user-guide/index.html). Do **not** install a Linux GPU driver inside WSL2. When running on one PC, the game and Server share VRAM; see [environment and VRAM notes](server/docs/INSTALL.md#step-1).
 - **Model weights:** Download [Lumine2](https://huggingface.co/LumineResearch/Lumine2) or [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) from Hugging Face and enter its directory when installing Server. Lumine2 is the model in the technical report (all reported results come from it) and usually thinks in Chinese, even in games with an English UI. Lumine2-EN uses the same recipe and data with a higher share of English: with an English system prompt and English HUD, it thinks in English. It has not been as thoroughly evaluated as Lumine2 and is recommended for English-speaking users. Both share the same Server and Client. For example, with the Hugging Face CLI (requires `huggingface_hub`): `hf download LumineResearch/Lumine2-EN --local-dir ~/models/Lumine2-EN`.
-- **WSL2 (same-PC setup only):** Run in **Windows PowerShell as administrator** (skip if Ubuntu 24.04 already runs under WSL2):
+- **WSL2 (default setup only):** Run in **Windows PowerShell as administrator** (skip if Ubuntu 24.04 already runs under WSL2):
 
 ```powershell
 wsl --install -d Ubuntu-24.04
