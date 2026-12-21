@@ -130,6 +130,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
     recovery_record = None
     retry = RetryBackoff()
     recenter_pointer = False
+    mouse_pauses = 0
+    pending_generation = None
     started = time.perf_counter()
 
     def flush_records():
@@ -147,6 +149,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
     def run_paused():
         return control is not None and control.paused
 
+    def pause_generation():
+        # Changes with every pause, by hotkey, launcher or the user's mouse. A
+        # reply whose request carries an older value shows the screen as it was
+        # before the user took over and must not be executed.
+        return (control.pause_generation if control is not None else 0, mouse_pauses)
+
     def apply_instruction():
         # The server keeps the system prompt as part of its cached context; a
         # changed one starts a new session from the next frame.
@@ -162,10 +170,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
         print(f"Instruction for the next steps: {instruction}", flush=True)
 
     def submit_observation():
-        nonlocal requests, requested_at, recenter_pointer
+        nonlocal requests, requested_at, recenter_pointer, pending_generation
         game._check_stop()
         if run_paused():
             return None
+        generation = pause_generation()
         apply_instruction()
         try:
             obs, metadata = game.observe()
@@ -187,6 +196,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
             requests, process_frame, parse_output,
         )
         requests += 1
+        pending_generation = generation
         return future
 
     def collect_action():
@@ -254,6 +264,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                             print("[Paused] Inputs released; waiting for Ctrl+F11 or a launcher's "
                                   "'resume'.", flush=True)
                         else:
+                            mouse_pauses += 1
                             pause_ms = int(round(user_mouse_pause_secs * 1000))
                             print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
                                   "Releasing inputs until clear...", flush=True)
@@ -292,8 +303,14 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                 if pending is not None and pending.done():
                     _, action, record = collect_response(pending)
                     pending = None
+                    if pending_generation != pause_generation():
+                        # The run was paused after this request: its reply answers a
+                        # screen the user may have left, whatever it contains.
+                        record["action_status"] = "discarded"
+                        print(f"Observation {record['observation_index']}: requested before a pause; "
+                              "discarding the reply.", flush=True)
                     # A failed request must not insert a timed six-frame empty action.
-                    if "error" not in record and action:
+                    elif "error" not in record and action:
                         invalid_actions = 0
                         retry.reset()
                         record["action_status"] = "queued"

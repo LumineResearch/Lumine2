@@ -30,6 +30,9 @@ class RunControl:
         # Shared with the game environment, which checks it in its focus waits
         # and between the slices of an action.
         self.pause_event = threading.Event()
+        # Counts the pauses. A reply to a request from before the newest pause
+        # is stale: the user may have changed the screen in between.
+        self.pause_generation = 0
         self._lock = threading.Lock()
         self._instruction = None
 
@@ -37,13 +40,18 @@ class RunControl:
     def paused(self):
         return self.pause_event.is_set()
 
+    def _pause(self):
+        if not self.pause_event.is_set():
+            self.pause_generation += 1
+            self.pause_event.set()
+
     def toggle_pause(self):
         """Pause, or resume when paused; called for each press of Ctrl+F11."""
         with self._lock:
             if self.pause_event.is_set():
                 self.pause_event.clear()
             else:
-                self.pause_event.set()
+                self._pause()
 
     def handle(self, line):
         """Apply one command line. Returns a message to print, or None."""
@@ -52,10 +60,12 @@ class RunControl:
         if not command:
             return None
         if command == "pause":
-            self.pause_event.set()
+            with self._lock:
+                self._pause()
             return None
         if command == "resume":
-            self.pause_event.clear()
+            with self._lock:
+                self.pause_event.clear()
             return None
         if command == "instruction":
             text = text.strip()

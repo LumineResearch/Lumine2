@@ -1,6 +1,6 @@
 """Pause, resume and instruction commands that a launcher sends on standard input."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import importlib
 import io
 import json
@@ -21,6 +21,7 @@ from lumine2_client.run_control import InputPaused, RunControl, split_lines
 
 GAME = ["--game", "genshin_impact_cn"]
 REPLY = "<|action_start|>0 0 0<|action_sep|>W<|action_end|>"
+OLD_REPLY = "<|action_start|>0 0 0<|action_sep|>A<|action_end|>"
 
 
 class CommandTests(unittest.TestCase):
@@ -113,6 +114,20 @@ class PauseHotkeyTests(unittest.TestCase):
         self.assertTrue(control.paused)
         control.toggle_pause()
         self.assertFalse(control.paused)
+
+    def test_every_new_pause_has_its_own_generation(self):
+        control = RunControl()
+        self.assertEqual(0, control.pause_generation)
+        control.handle("pause")
+        control.handle("pause")  # already paused: the same pause
+        self.assertEqual(1, control.pause_generation)
+        control.toggle_pause()  # resuming is not a new pause
+        self.assertEqual(1, control.pause_generation)
+        control.toggle_pause()
+        self.assertEqual(2, control.pause_generation)
+        control.handle("resume")
+        control.handle("pause")
+        self.assertEqual(3, control.pause_generation)
 
     def test_the_chord_toggles_once_per_press_and_does_not_stop_the_run(self):
         held, control, presses = set(), RunControl(), []
@@ -222,6 +237,7 @@ class FakeGame:
         self.observed = 0
         self.no_op_times = []
         self.centered = []
+        self.stepped = []
 
     def center_pointer(self):
         self.centered.append(time.monotonic())
@@ -256,6 +272,7 @@ class FakeGame:
         return np.zeros((72, 128, 3), np.uint8), {"observation_frame_id": self.observed}
 
     def step(self, action, *, keep_inputs=None, on_slice=None, on_batch_complete=None):
+        self.stepped.append(action)
         try:
             for number, slice_action in enumerate(action):
                 self._check_realtime_input()
@@ -272,28 +289,118 @@ class FakeGame:
 class FakeModel:
     mode = "instant"
 
-    def __init__(self):
+    def __init__(self, hold_first=False):
         self.calls = []  # (time, system prompt)
+        # With hold_first, the first reply (OLD_REPLY) waits for release.
+        self.hold_first = hold_first
+        self.requested, self.release = threading.Event(), threading.Event()
 
     def reset(self):
         pass
 
     def complete(self, messages, observation_index=None):
         self.calls.append((time.monotonic(), messages[0]["content"]))
+        if self.hold_first and len(self.calls) == 1:
+            self.requested.set()
+            self.release.wait(10)
+            return OLD_REPLY
         time.sleep(0.01)
         return REPLY
 
 
+class FakeMouseGuard:
+    """Stands in for UserMouseGuard: the test decides when the user's mouse pauses the run."""
+
+    def __init__(self):
+        self.paused = False
+
+    def __call__(self, pause_seconds=0.0):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def is_paused(self):
+        return self.paused
+
+
+class Output(io.StringIO):
+    """The client's printed lines; a test can wait for one of them."""
+
+    def __init__(self):
+        super().__init__()
+        self.changed = threading.Condition()
+
+    def write(self, text):
+        with self.changed:
+            written = super().write(text)
+            self.changed.notify_all()
+        return written
+
+    def wait_for(self, text, count=1):
+        with self.changed:
+            if not self.changed.wait_for(lambda: self.getvalue().count(text) >= count, 10):
+                raise AssertionError(f"{text!r} was not printed {count} time(s)")
+
+
 class RunLoopTests(unittest.TestCase):
-    def run_loop(self, game, model, control, steps):
+    def run_loop(self, game, model, control, steps, *, script=None, mouse_guard=None):
+        """Run the loop to its end. script(output) runs beside it in a second thread
+        and steers the run; whatever it raises fails the test after the run has stopped."""
         args = SimpleNamespace(instruction="Explore", user_mouse_pause_ms=0, max_steps=steps,
                                handoff_release_keys={"w"}, action_profile=None)
         log = io.StringIO()
-        with redirect_stdout(io.StringIO()) as output:
-            run_loop(game, model, args, log, system_prompt="SYSTEM Explore", control=control,
-                     instruction_prompt=lambda text: f"SYSTEM {text}")
+        output = Output()
+        failures = []
+
+        def steer():
+            try:
+                script(output)
+            except BaseException as exc:
+                failures.append(exc)
+                game.stop_event.set()  # end the run instead of waiting forever
+                model.release.set()
+
+        steering = threading.Thread(target=steer, daemon=True) if script is not None else None
+        guard = (patch("lumine2_client.env.mouse_guard.UserMouseGuard", mouse_guard)
+                 if mouse_guard is not None else nullcontext())
+        try:
+            with redirect_stdout(output), guard:
+                if steering is not None:
+                    steering.start()
+                run_loop(game, model, args, log, system_prompt="SYSTEM Explore", control=control,
+                         instruction_prompt=lambda text: f"SYSTEM {text}")
+        except KeyboardInterrupt:
+            if not failures:
+                raise
+        finally:
+            if steering is not None:
+                steering.join(10)
+        if failures:
+            raise failures[0]
         records = [json.loads(line) for line in log.getvalue().splitlines()]
         return records, output.getvalue()
+
+    def wait_for_idle_rounds(self, game, rounds=3):
+        """Let the paused loop go round a few times (each round releases the inputs once)."""
+        target = len(game.no_op_times) + rounds
+        deadline = time.monotonic() + 10
+        while len(game.no_op_times) < target:
+            self.assertLess(time.monotonic(), deadline, "the paused loop stopped going round")
+            time.sleep(0.005)
+
+    def assert_old_reply_was_discarded(self, game, model, records):
+        by_index = {record["observation_index"]: record for record in records}
+        self.assertEqual("discarded", by_index[0]["action_status"])
+        self.assertNotIn("action_started_elapsed_ms", by_index[0])
+        pressed = {key for action in game.stepped for _, keys in action for key in keys}
+        self.assertEqual({"w"}, pressed)  # OLD_REPLY's "a" never reached game.step()
+        self.assertEqual(len(model.calls) - 1, len(game.stepped))
+        self.assertEqual(["executed"] * (len(model.calls) - 1),
+                         [by_index[index]["action_status"] for index in range(1, len(model.calls))])
 
     def test_no_request_is_sent_while_paused(self):
         control = RunControl()
@@ -323,6 +430,66 @@ class RunLoopTests(unittest.TestCase):
         self.assertIn("[Paused] Inputs released", output)
         self.assertIn("[Resumed] Focusing the game", output)
         self.assertIn("discarded", {record["action_status"] for record in records})
+
+    def test_a_reply_requested_before_a_pause_is_discarded_when_it_arrives_after_resume(self):
+        control = RunControl()
+        model = FakeModel(hold_first=True)
+        game = FakeGame(control)
+        seen = {}
+
+        def script(output):
+            self.assertTrue(model.requested.wait(10))
+            control.handle("pause")
+            output.wait_for("[Paused] Inputs released")
+            control.handle("instruction Go left")  # a new instruction is a new server session
+            self.wait_for_idle_rounds(game)
+            control.handle("resume")
+            output.wait_for("[Resumed] Focusing the game")
+            seen["calls_at_resume"] = len(model.calls)
+            seen["stepped_at_resume"] = len(game.stepped)
+            model.release.set()  # the old reply arrives only now
+
+        records, output = self.run_loop(game, model, control, 3, script=script)
+        self.assertEqual({"calls_at_resume": 1, "stepped_at_resume": 0}, seen)
+        self.assert_old_reply_was_discarded(game, model, records)
+        self.assertEqual(["SYSTEM Explore", "SYSTEM Go left", "SYSTEM Go left"],
+                         [prompt for _, prompt in model.calls])
+        self.assertIn("Observation 0: requested before a pause", output)
+
+    def test_a_reply_requested_before_a_pause_is_discarded_when_it_arrives_while_paused(self):
+        control = RunControl()
+        model = FakeModel(hold_first=True)
+        game = FakeGame(control)
+
+        def script(output):
+            self.assertTrue(model.requested.wait(10))
+            control.handle("pause")
+            output.wait_for("[Paused] Inputs released")
+            model.release.set()
+            self.wait_for_idle_rounds(game)
+            self.assertEqual([], game.stepped)
+            control.handle("resume")
+
+        records, _ = self.run_loop(game, model, control, 3, script=script)
+        self.assert_old_reply_was_discarded(game, model, records)
+
+    def test_a_reply_requested_before_a_mouse_takeover_is_discarded_after_it(self):
+        control = RunControl()
+        model = FakeModel(hold_first=True)
+        game = FakeGame(control)
+        guard = FakeMouseGuard()
+
+        def script(output):
+            self.assertTrue(model.requested.wait(10))
+            guard.paused = True
+            output.wait_for("[Paused: user mouse takeover")
+            guard.paused = False
+            output.wait_for("[Resumed] User mouse idle")
+            model.release.set()
+
+        records, _ = self.run_loop(game, model, control, 3, script=script, mouse_guard=guard)
+        self.assert_old_reply_was_discarded(game, model, records)
+        self.assertEqual([], game.centered)  # only a pause by hotkey or launcher recenters
 
     def test_a_pause_during_a_batch_stops_it_after_the_current_slice(self):
         control = RunControl()
