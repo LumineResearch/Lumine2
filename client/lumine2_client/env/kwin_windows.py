@@ -22,6 +22,9 @@ INTERFACE = "org.lumine2.KWinWindows"
 SCRIPTING = DBusAddress("/Scripting", bus_name="org.kde.KWin", interface="org.kde.kwin.Scripting")
 READY_SECONDS = 3.0
 ACTIVATE_SECONDS = 1.0
+DBUS_SECONDS = 5.0  # as for a KWin screenshot: an unresponsive KWin must not hang the client
+# The calls the script makes, with the number of values each carries.
+REPORTS = {"window": 6, "removed": 1, "active": 1, "ready": 0}
 
 # Reports every window, its changes and the active window. callDBus targets this
 # process's unique bus name, so no well-known name has to be owned.
@@ -38,7 +41,8 @@ function report(w) {
 }
 function watch(w) {
     report(w);
-    w.captionChanged.connect(function () { report(w); });
+    // One unusual window must not end the script before it reports "ready".
+    try { w.captionChanged.connect(function () { report(w); }); } catch (e) {}
     try { w.outputChanged.connect(function () { report(w); }); } catch (e) {}
 }
 workspace.windowList().forEach(watch);
@@ -86,23 +90,33 @@ class WindowState:
         self._lock = threading.Lock()
 
     def apply(self, member, body):
-        """Record one report; return False for an unknown call."""
-        with self._lock:
-            if member == "window":
-                uuid, resource_class, pid, caption, output, normal = body
-                self.windows[uuid] = {"class": resource_class, "pid": int(pid) or None,
-                                      "caption": caption, "output": output, "normal": bool(normal)}
-            elif member == "removed":
-                self.windows.pop(body[0], None)
-                if self.active == body[0]:
-                    self.active = None
-            elif member == "active":
-                self.active = body[0] or None
-            elif member == "ready":
-                self.ready.set()
-            else:
+        """Record one report; return False for an unknown or a malformed call."""
+        try:
+            if len(body) != REPORTS[member] or not all(isinstance(text, str) for text in body[:1]):
                 return False
-            return True
+            with self._lock:
+                if member == "window":
+                    uuid, resource_class, pid, caption, output, normal = body
+                    self.windows[uuid] = {"class": str(resource_class), "pid": int(pid) or None,
+                                          "caption": str(caption), "output": str(output),
+                                          "normal": bool(normal)}
+                elif member == "removed":
+                    self.windows.pop(body[0], None)
+                    if self.active == body[0]:
+                        self.active = None
+                elif member == "active":
+                    self.active = body[0] or None
+                else:
+                    self.ready.set()
+        except (KeyError, TypeError, ValueError):
+            return False
+        return True
+
+    def clear(self):
+        """Forget every window; nothing is in front until KWin reports again."""
+        with self._lock:
+            self.windows.clear()
+            self.active = None
 
     def get(self, uuid):
         with self._lock:
@@ -124,7 +138,8 @@ def _load_script(connection, source, plugin):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             file.write(source)
-        reply = connection.send_and_get_reply(new_method_call(SCRIPTING, "loadScript", "ss", (path, plugin)))
+        reply = connection.send_and_get_reply(
+            new_method_call(SCRIPTING, "loadScript", "ss", (path, plugin)), timeout=DBUS_SECONDS)
         if reply.header.message_type == MessageType.error:
             raise RuntimeError(f"KWin refused the script: {reply.body}")
         script_id = reply.body[0]
@@ -132,7 +147,11 @@ def _load_script(connection, source, plugin):
             raise RuntimeError(f"KWin could not load the script {plugin}")
         script = DBusAddress(f"/Scripting/Script{script_id}", bus_name="org.kde.KWin",
                              interface="org.kde.kwin.Script")
-        connection.send_and_get_reply(new_method_call(script, "run"))
+        reply = connection.send_and_get_reply(new_method_call(script, "run"), timeout=DBUS_SECONDS)
+        if reply.header.message_type == MessageType.error:
+            raise RuntimeError(f"KWin could not run the script {plugin}: {reply.body}")
+    except TimeoutError:
+        raise RuntimeError(f"KWin did not answer within {DBUS_SECONDS:g} s") from None
     finally:
         os.unlink(path)
     return plugin
@@ -140,8 +159,9 @@ def _load_script(connection, source, plugin):
 
 def _unload_script(connection, plugin):
     try:
-        connection.send_and_get_reply(new_method_call(SCRIPTING, "unloadScript", "s", (plugin,)))
-    except Exception:  # KWin went away; nothing is left to unload
+        connection.send_and_get_reply(new_method_call(SCRIPTING, "unloadScript", "s", (plugin,)),
+                                      timeout=DBUS_SECONDS)
+    except Exception:  # KWin went away or does not answer; nothing more can be done
         pass
 
 
@@ -159,51 +179,63 @@ class KWinWindows:
         self._closed = False
 
     def start(self):
-        # One connection receives the script's calls on a thread; the other
-        # sends requests, so the two never wait on each other's replies.
-        self._listen = open_dbus_connection(bus="SESSION")
-        self._control = open_dbus_connection(bus="SESSION")
-        self._thread = threading.Thread(target=self._serve, name="kwin-windows", daemon=True)
-        self._thread.start()
-        source = SCRIPT % {"service": json.dumps(self._listen.unique_name),
-                           "path": json.dumps(PATH), "interface": json.dumps(INTERFACE)}
-        _unload_script(self._control, self._plugin)
-        _load_script(self._control, source, self._plugin)
-        if not self.state.ready.wait(READY_SECONDS):
+        try:
+            # One connection receives the script's calls on a thread; the other
+            # sends requests, so the two never wait on each other's replies.
+            self._listen = open_dbus_connection(bus="SESSION")
+            self._control = open_dbus_connection(bus="SESSION")
+            self._thread = threading.Thread(target=self._serve, name="kwin-windows", daemon=True)
+            self._thread.start()
+            source = SCRIPT % {"service": json.dumps(self._listen.unique_name),
+                               "path": json.dumps(PATH), "interface": json.dumps(INTERFACE)}
+            _unload_script(self._control, self._plugin)
+            _load_script(self._control, source, self._plugin)
+            if not self.state.ready.wait(READY_SECONDS):
+                raise RuntimeError("KWin did not report its windows")
+        except BaseException:
+            # Leave nothing behind: neither a connection nor the thread nor the script.
             self.close()
-            raise RuntimeError("KWin did not report its windows")
+            raise
         return self
 
     def _serve(self):
-        while not self._closed:
-            try:
-                message = self._listen.receive(timeout=0.5)
-            except TimeoutError:
-                continue
-            except Exception:
-                return  # the connection was closed
-            header = message.header
-            if header.message_type != MessageType.method_call:
-                continue
-            member = header.fields.get(HeaderFields.member)
-            if header.fields.get(HeaderFields.path) == PATH and self.state.apply(member, message.body):
-                reply = new_method_return(message)
-            else:
-                reply = new_error(message, "org.freedesktop.DBus.Error.UnknownMethod")
-            try:
-                self._listen.send(reply)
-            except Exception:
-                return
+        try:
+            while not self._closed:
+                try:
+                    message = self._listen.receive(timeout=0.5)
+                except TimeoutError:
+                    continue
+                if message.header.message_type == MessageType.method_call:
+                    self._listen.send(self._answer(message))
+        except Exception:
+            pass  # the connection was closed or broke
+        finally:
+            if not self._closed:
+                # No further report can arrive. A window that was last seen in front would
+                # count as focused forever, so the focus check gets no window at all.
+                self.state.clear()
+
+    def _answer(self, message):
+        fields = message.header.fields
+        member = fields.get(HeaderFields.member)
+        if (fields.get(HeaderFields.path) != PATH or fields.get(HeaderFields.interface) != INTERFACE
+                or member not in REPORTS):
+            return new_error(message, "org.freedesktop.DBus.Error.UnknownMethod")
+        if not self.state.apply(member, message.body):
+            return new_error(message, "org.freedesktop.DBus.Error.InvalidArgs")
+        return new_method_return(message)
 
     def activate(self, uuid):
         """Ask KWin to focus the window; the caller polls for the outcome."""
         plugin = f"{self._plugin}-activate"
         _unload_script(self._control, plugin)
-        _load_script(self._control, ACTIVATE_SCRIPT % {"uuid": json.dumps(uuid)}, plugin)
-        deadline = time.monotonic() + ACTIVATE_SECONDS
-        while self.state.active_window() != uuid and time.monotonic() < deadline:
-            time.sleep(0.02)
-        _unload_script(self._control, plugin)
+        try:
+            _load_script(self._control, ACTIVATE_SCRIPT % {"uuid": json.dumps(uuid)}, plugin)
+            deadline = time.monotonic() + ACTIVATE_SECONDS
+            while self.state.active_window() != uuid and time.monotonic() < deadline:
+                time.sleep(0.02)
+        finally:
+            _unload_script(self._control, plugin)
 
     def close(self):
         if self._closed:
@@ -211,9 +243,14 @@ class KWinWindows:
         self._closed = True
         if self._control is not None:
             _unload_script(self._control, self._plugin)
-            self._control.close()
-        if self._listen is not None:
-            self._listen.close()
+        for connection in (self._control, self._listen):
+            try:
+                if connection is not None:
+                    connection.close()
+            except Exception:  # the other connection still has to be closed
+                pass
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
 
 
 _tracker = None
