@@ -24,6 +24,12 @@ ALLOW_UNTRACKED_FOCUS = "LUMINE_ALLOW_UNTRACKED_FOCUS"
 X11_RETRY_SECONDS = 2.0
 # How long the compositor may take to hand an absolute pointer move to XWayland.
 POINTER_PLACE_SECONDS = 0.25
+# The compositor rounds and scales a placement; this many pixels off still counts.
+POINTER_TOLERANCE = 2
+# After a placement that did not arrive, the next ones are not waited for during
+# this time. It doubles with every further failure, up to the maximum.
+POINTER_RETRY_SECONDS = 2.0
+POINTER_RETRY_MAX_SECONDS = 60.0
 
 _display = None
 _display_retry_at = 0.0
@@ -59,6 +65,8 @@ def close_display():
 
 
 def open_input():
+    global _place_wait_at, _place_failures
+    _place_wait_at, _place_failures = 0.0, 0  # a new run, perhaps a new pointer device
     linux_input.open_device()
     if _wayland() and os.environ.get("POINTER_CONFINE") != "0":
         # Created now so that it has settled before the first placement.
@@ -184,23 +192,44 @@ def confine_pointer(window, *, center=False):
         return _warp_checked(display, (left + right) // 2, (top + bottom) // 2)
     if left <= pointer_x <= right and top <= pointer_y <= bottom:
         return False
-    return _warp_checked(display, min(max(pointer_x, left), right),
-                         min(max(pointer_y, top), bottom))
+    # Aim a little inside, so that a placement one pixel off is not outside again.
+    inset_x = max(0, min(POINTER_TOLERANCE, (right - left) // 2))
+    inset_y = max(0, min(POINTER_TOLERANCE, (bottom - top) // 2))
+    return _warp_checked(display, min(max(pointer_x, left + inset_x), right - inset_x),
+                         min(max(pointer_y, top + inset_y), bottom - inset_y),
+                         bounds=(left, top, right, bottom))
 
 
 _warp_warning = False
+_place_wait_at = 0.0  # monotonic time from which a placement is waited for again
+_place_failures = 0  # placements in a row that were waited for in vain
 
 
-def _warp_checked(display, x, y):
-    """Move the pointer to (x, y) and verify it.
+def _pointer_at(display, x, y, bounds):
+    pointer_x, pointer_y = display.pointer_position()
+    if abs(pointer_x - x) > POINTER_TOLERANCE or abs(pointer_y - y) > POINTER_TOLERANCE:
+        return False
+    if bounds is None:
+        return True
+    left, top, right, bottom = bounds
+    return left <= pointer_x <= right and top <= pointer_y <= bottom
+
+
+def _warp_checked(display, x, y, bounds=None):
+    """Move the pointer to about (x, y), inside bounds if given, and verify it.
 
     Under Wayland, XWayland applies XWarpPointer only while the pointer is over
     one of its own windows. After a click on a launcher (a native Wayland
     window), the pointer would stay there, on whatever monitor that is. The
     absolute virtual pointer is placed by the compositor instead, wherever the
     pointer is; XWarpPointer remains for X11 sessions and as the fallback.
+
+    The compositor needs a moment for a placement, so it is waited for. The
+    action loop calls this several times per 33 ms slice: once a placement did
+    not arrive in time, later ones are still sent but not waited for, until a
+    retry time has passed. A placement that then arrives ends this.
     """
-    global _warp_warning
+    global _warp_warning, _place_wait_at, _place_failures
     placed = False
     if _wayland():
         try:
@@ -216,17 +245,27 @@ def _warp_checked(display, x, y):
     if not placed:
         display.warp_pointer(x, y)
     # A compositor passes an absolute move on to XWayland a moment later.
-    deadline = time.monotonic() + (POINTER_PLACE_SECONDS if placed else 0)
-    while True:
-        try:
-            actual = display.pointer_position()
-        except RuntimeError:
-            return False
-        if (actual[0], actual[1]) == (x, y):
-            return True
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.01)
+    waiting = placed and time.monotonic() >= _place_wait_at
+    deadline = time.monotonic() + (POINTER_PLACE_SECONDS if waiting else 0)
+    try:
+        while True:
+            arrived = _pointer_at(display, x, y, bounds)
+            if arrived or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        if arrived and placed:
+            _place_wait_at, _place_failures = 0.0, 0
+        elif waiting:
+            _place_wait_at = time.monotonic() + min(
+                POINTER_RETRY_MAX_SECONDS, POINTER_RETRY_SECONDS * 2 ** min(_place_failures, 10))
+            _place_failures += 1
+        if not arrived and placed:
+            display.warp_pointer(x, y)
+            arrived = _pointer_at(display, x, y, bounds)
+    except RuntimeError:
+        return False
+    if arrived:
+        return True
     if not _warp_warning:
         _warp_warning = True
         print("Warning: the desktop ignored the pointer placement; pointer confinement is "

@@ -1508,11 +1508,34 @@ class PointerConfineTests(unittest.TestCase):
             self.warps.append((x, y))
             self.pointer = (x, y)
 
+    class Clock:
+        """Stands in for the time module; sleeping only moves the clock."""
+
+        def __init__(self):
+            self.now, self.slept = 1000.0, 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.slept += seconds
+            self.now += seconds
+
+        @property
+        def waits(self):
+            """How many placements were waited for until the time limit."""
+            return round(self.slept / linux_desktop.POINTER_PLACE_SECONDS)
+
     def setUp(self):
         # These tests are about X11 sessions unless they say otherwise.
         patcher = patch.object(linux_desktop, "_wayland", return_value=False)
         self.wayland = patcher.start()
         self.addCleanup(patcher.stop)
+        for name, value in (("_warp_warning", False), ("_place_wait_at", 0.0),
+                            ("_place_failures", 0)):
+            patcher = patch.object(linux_desktop, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def confine(self, pointer, env=None):
         display = self.Display(pointer)
@@ -1529,7 +1552,7 @@ class PointerConfineTests(unittest.TestCase):
     def test_an_outside_pointer_is_clamped_to_the_window(self):
         moved, warps = self.confine((0, 500))
         self.assertTrue(moved)
-        self.assertEqual(warps, [(108, 291)])
+        self.assertEqual(warps, [(110, 289)])  # two pixels inside the allowed area
 
     def test_center_moves_the_pointer_even_when_inside(self):
         display = self.Display((200, 200))
@@ -1552,7 +1575,7 @@ class PointerConfineTests(unittest.TestCase):
                 patch.dict(os.environ, {"POINTER_CONFINE": ""}), \
                 redirect_stdout(io.StringIO()):
             self.assertFalse(linux_desktop.confine_pointer(11))
-        self.assertEqual(display.warps, [(108, 291)])
+        self.assertEqual(display.warps, [(110, 289)])
 
     def test_wayland_places_the_pointer_through_the_compositor(self):
         # XWayland ignores XWarpPointer while the pointer is over a Wayland
@@ -1573,7 +1596,7 @@ class PointerConfineTests(unittest.TestCase):
             display.pointer = (3000, 500)  # the model moved it onto the other monitor
             self.assertTrue(linux_desktop.confine_pointer(11))
         self.assertEqual(placed, [(199, 199, (0, 0, 3840, 1080)),
-                                  (291, 291, (0, 0, 3840, 1080))])
+                                  (289, 289, (0, 0, 3840, 1080))])
         self.assertEqual(display.warps, [])
 
     def test_wayland_falls_back_to_xwarppointer_without_the_device(self):
@@ -1603,6 +1626,175 @@ class PointerConfineTests(unittest.TestCase):
                 patch.object(linux_input, "place_pointer", return_value=True):
             self.assertTrue(linux_desktop.center_pointer(11))
         self.assertEqual(display.reads, 3)
+
+    def wayland_run(self, display, land, calls):
+        """Run calls() on Wayland with a fake clock; land(x, y) is the compositor."""
+        self.wayland.return_value = True
+        clock, placed, output = self.Clock(), [], io.StringIO()
+
+        def place_pointer(x, y, desktop):
+            placed.append((x, y))
+            land(x, y)
+            return True
+
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.object(linux_input, "place_pointer", place_pointer), \
+                patch.object(linux_desktop, "time", clock), \
+                patch.dict(os.environ, {"POINTER_CONFINE": ""}), redirect_stdout(output):
+            result = calls(clock)
+        return result, clock, placed, output.getvalue()
+
+    def test_a_placement_a_pixel_off_counts_as_placed(self):
+        # Fractional scaling and rounding in the compositor move it by a pixel.
+        display = self.Display((3000, 500))
+
+        def land(x, y):
+            display.pointer = (x + 1, y - 2)
+
+        moved, clock, placed, output = self.wayland_run(
+            display, land, lambda clock: linux_desktop.center_pointer(11))
+        self.assertTrue(moved)
+        self.assertEqual((clock.slept, output), (0, ""))
+
+        def far(x, y):
+            display.pointer = (x + 3, y)
+
+        display.warp_pointer = lambda x, y: None  # the fallback is ignored
+
+        moved, clock, _, _ = self.wayland_run(
+            display, far, lambda clock: linux_desktop.center_pointer(11))
+        self.assertFalse(moved)
+
+    def test_a_clamped_placement_has_to_land_inside_the_window(self):
+        class SmallWindow(self.Display):
+            def window_geometry(self, window):
+                return 100, 100, 6, 6  # allowed area: 101..104, aimed at 102..103
+
+            def warp_pointer(self, x, y):
+                self.warps.append((x, y))  # ignored, like the placement
+
+        display = SmallWindow((3000, 102))
+
+        def overshoot(x, y):
+            display.pointer = (x + 1, y)
+
+        moved, _, placed, _ = self.wayland_run(
+            display, overshoot, lambda clock: linux_desktop.confine_pointer(11))
+        self.assertEqual(placed, [(103, 102)])
+        self.assertTrue(moved)  # 104 is a pixel off and still inside
+
+        display.pointer = (3000, 102)
+
+        def outside(x, y):
+            display.pointer = (x + 2, y)  # 105: within the tolerance, but outside
+
+        moved, _, _, _ = self.wayland_run(
+            display, outside, lambda clock: linux_desktop.confine_pointer(11))
+        self.assertFalse(moved)
+
+    def test_an_ignored_placement_does_not_stall_every_slice(self):
+        # The action loop confines up to three times per 33 ms slice.
+        class IgnoringDisplay(self.Display):
+            def warp_pointer(self, x, y):
+                self.warps.append((x, y))
+
+        display = IgnoringDisplay((3000, 500))
+
+        def slices(clock):
+            for _ in range(300):  # ten seconds of play
+                started = clock.now
+                for _ in range(3):
+                    self.assertFalse(linux_desktop.confine_pointer(11))
+                clock.now = max(clock.now, started + 1 / 30)
+
+        _, clock, placed, output = self.wayland_run(display, lambda x, y: None, slices)
+        # Waited for at 0 s, 2 s and 6 s; the next retry would be 8 s later.
+        self.assertEqual(clock.waits, 3)
+        self.assertEqual(len(placed), 900)  # still placed every time, without the wait
+        self.assertEqual(len(display.warps), 900)  # and warped as the fallback
+        self.assertEqual(output.count("ignored the pointer placement"), 1)
+
+    def test_the_retry_time_grows_up_to_a_limit(self):
+        display = self.Display((3000, 500))
+        display.warp_pointer = lambda x, y: None
+        waits = []
+
+        def calls(clock):
+            for _ in range(10):
+                clock.now = linux_desktop._place_wait_at
+                started = clock.now
+                linux_desktop.confine_pointer(11)
+                waits.append(round(linux_desktop._place_wait_at - clock.now))
+                self.assertAlmostEqual(clock.now - started, 0.25, delta=0.02)
+
+        self.wayland_run(display, lambda x, y: None, calls)
+        self.assertEqual(waits, [2, 4, 8, 16, 32, 60, 60, 60, 60, 60])
+
+    def test_one_failed_placement_is_retried_and_forgotten(self):
+        display = self.Display((3000, 500))
+        display.warp_pointer = lambda x, y: None
+        working = []
+
+        def land(x, y):
+            if working:
+                display.pointer = (x, y)
+
+        def calls(clock):
+            self.assertFalse(linux_desktop.confine_pointer(11))  # a hiccup: waited for
+            self.assertEqual(clock.waits, 1)
+            self.assertFalse(linux_desktop.confine_pointer(11))  # not waited for
+            self.assertEqual(clock.waits, 1)
+            working.append(True)
+            clock.now += linux_desktop.POINTER_RETRY_SECONDS
+            self.assertTrue(linux_desktop.confine_pointer(11))
+            self.assertEqual(linux_desktop._place_failures, 0)
+            # Later failures start over: the next one is waited for again.
+            del working[:]
+            display.pointer = (3000, 500)
+            self.assertFalse(linux_desktop.confine_pointer(11))
+            self.assertEqual(clock.waits, 2)
+            self.assertAlmostEqual(linux_desktop._place_wait_at - clock.now,
+                                   linux_desktop.POINTER_RETRY_SECONDS)
+
+        self.wayland_run(display, land, calls)
+
+    def test_a_placement_still_works_while_it_is_not_waited_for(self):
+        # A compositor that only became slow keeps placing the pointer.
+        display = self.Display((3000, 500))
+        display.warp_pointer = lambda x, y: None
+        pending = []
+
+        def calls(clock):
+            self.assertFalse(linux_desktop.confine_pointer(11))
+            self.assertFalse(linux_desktop.confine_pointer(11))
+            display.pointer = pending[-1]  # it arrives after the call
+            self.assertFalse(linux_desktop.confine_pointer(11))  # inside: nothing to do
+            return clock.waits
+
+        waits, _, placed, _ = self.wayland_run(display, lambda x, y: pending.append((x, y)), calls)
+        self.assertEqual((waits, len(placed)), (1, 2))
+
+    def test_the_fallback_warp_does_not_end_the_skipped_wait(self):
+        # XWarpPointer works over an XWayland window even where the compositor
+        # ignores the absolute pointer; that must not bring the wait back.
+        display = self.Display((3000, 500))
+
+        def calls(clock):
+            for _ in range(5):
+                display.pointer = (3000, 500)
+                self.assertTrue(linux_desktop.confine_pointer(11))
+            return clock.waits
+
+        waits, _, _, output = self.wayland_run(display, lambda x, y: None, calls)
+        self.assertEqual(waits, 1)
+        self.assertEqual(display.warps, [(289, 289)] * 5)
+        self.assertEqual(output, "")
+
+    def test_opening_the_input_devices_forgets_a_failed_placement(self):
+        linux_desktop._place_wait_at, linux_desktop._place_failures = float("inf"), 9
+        with patch.object(linux_input, "open_device"), patch.object(linux_input, "open_pointer"):
+            linux_desktop.open_input()
+        self.assertEqual((linux_desktop._place_wait_at, linux_desktop._place_failures), (0.0, 0))
 
     def test_the_absolute_pointer_is_only_created_on_wayland(self):
         opened = []

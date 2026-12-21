@@ -200,7 +200,7 @@ This lets every program of the logged-in user create input devices, which is one
 ### Compatibility notes
 
 - **KDE Plasma:** KWin capture is used directly; it does not show the portal dialog. Tested on Plasma 6. Where KWin does not hand out frames to the client, the client says so and uses the portal; set `CAPTURE_BACKEND=portal` to always use it. This API does not ask for consent; use it only on a trusted desktop.
-- **GNOME (Ubuntu 22.04/24.04):** uses the portal; install `gstreamer1.0-pipewire` and `xdg-desktop-portal-gnome`. Focus is tracked through XWayland; native Wayland games cannot be tracked. Mutter may ignore `XWarpPointer`; if the pointer confinement warning appears, set `POINTER_CONFINE=0` or disable the screen-edge hot corner.
+- **GNOME (Ubuntu 22.04/24.04):** uses the portal; install `gstreamer1.0-pipewire` and `xdg-desktop-portal-gnome`. Focus is tracked through XWayland; native Wayland games cannot be tracked. Mutter may ignore `XWarpPointer`, so on Wayland the pointer is placed through a second virtual device (`Lumine2 virtual pointer`) instead; if the pointer confinement warning still appears, set `POINTER_CONFINE=0` or disable the screen-edge hot corner.
 - **Fedora / Bazzite:** install `pipewire-gstreamer` (or the `rpm-ostree` equivalent). Flatpak Steam runs games in its own process namespace, so use manual focus instead of `process_name`.
 - **X11:** captures through `ximagesrc`; `--monitor-index` selects the monitor.
 - **NixOS:** not supported out of the box; `ctypes` needs the X11/GStreamer libraries on the loader path, so use a wrapper at your own risk.
