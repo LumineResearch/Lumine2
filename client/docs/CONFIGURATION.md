@@ -66,6 +66,8 @@ When `MODEL_API_KEY` is set, the client sends a bearer credential on health, res
   </tbody>
 </table>
 
+On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma where KWin allows it, otherwise the portal or X11), `kwin`, or `portal`. `KDE_CAPTURE_FPS` sets the KWin capture rate (default 8).
+
 `POINTER_CONFINE=0` disables best-effort cursor confinement to the selected game window during injected input (supported on Windows and Linux).
 
 The service configures temperature and top-p. It must expose the selected chat endpoint and its companion `/health` and `/reset` routes, with context and reasoning settings reported by `/health`. [Lumine API](../../server/docs/API.md)

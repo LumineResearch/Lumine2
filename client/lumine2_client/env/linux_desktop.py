@@ -12,7 +12,7 @@ import re
 import threading
 import time
 
-from lumine2_client.env import linux_capture, linux_input, linux_x11
+from lumine2_client.env import kwin_capture, linux_capture, linux_input, linux_x11
 
 # The screen-sharing dialog and the new input device have to be settled before
 # the start countdown, not while the operator switches to the game.
@@ -64,8 +64,36 @@ def close_input():
     linux_input.close_device()
 
 
-def start_capture(monitor_index, **callbacks):
-    return linux_capture.start_capture(monitor_index, **callbacks)
+_capture_control = None
+
+
+def start_capture(monitor_index, *, window=None, **callbacks):
+    """Start capture; on KDE use KWin directly, otherwise the portal/X11 path."""
+    global _capture_control
+    backend = os.environ.get("CAPTURE_BACKEND", "auto").casefold()
+    if backend not in ("auto", "kwin", "portal"):
+        raise RuntimeError("CAPTURE_BACKEND must be auto, kwin or portal")
+    if backend == "kwin" or (backend == "auto" and kwin_capture.available()):
+        if not kwin_capture.available():
+            raise RuntimeError("CAPTURE_BACKEND=kwin needs KDE Plasma and org.kde.KWin.ScreenShot2")
+        refusal = kwin_capture.refusal()
+        if refusal is None:
+            _capture_control = kwin_capture.KWinCapture(window, **callbacks)
+            _capture_control.start()
+            return _capture_control
+        if backend == "kwin":
+            raise RuntimeError(f"KWin does not hand out screenshots to this program: {refusal}")
+        print(f"KWin does not hand out screenshots to this program ({refusal}); "
+              "using the screen-sharing portal instead.", flush=True)
+    _capture_control = linux_capture.start_capture(monitor_index, **callbacks)
+    return _capture_control
+
+
+def set_capture_window(window):
+    """Point the KWin capture at the game window; no-op for other backends."""
+    control = _capture_control
+    if control is not None and hasattr(control, "set_window"):
+        control.set_window(window)
 
 
 def foreground_window():
