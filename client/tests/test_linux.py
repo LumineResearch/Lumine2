@@ -1474,12 +1474,30 @@ class KWinFrameTests(unittest.TestCase):
         self.assertEqual(kwin_capture._bgr_channels(16, "big"), slice(2, None, -1))
         argb = np.array([255, 90, 50, 10], dtype=np.uint8)  # A R G B, as big-endian stores it
         self.assertEqual(argb[kwin_capture._bgr_channels(5, "big")].tolist(), [10, 50, 90])
+        with patch.object(kwin_capture, "_bgr_channels", lambda image_format: slice(3, 0, -1)):
+            frame = self.reply(5, argb.tolist(), width=1, height=1, stride=4)
+        self.assertEqual(frame.tolist(), [[[10, 50, 90]]])
 
     def test_row_padding_is_dropped(self):
         pixels = [10, 50, 90, 255, 0, 0, 0, 0,   # one pixel, then 4 bytes of padding
                   20, 60, 100, 255, 0, 0, 0, 0]
         frame = self.reply(5, pixels, width=1, stride=8)
         self.assertEqual(frame.tolist(), [[[10, 50, 90]], [[20, 60, 100]]])
+
+    def test_any_size_and_row_padding_gives_the_same_contiguous_frame(self):
+        # Odd sizes, a stride wider than the row and bytes after the last row.
+        rng = np.random.default_rng(7)
+        for width, height, padding in ((1, 1, 0), (53, 37, 3), (640, 360, 0), (641, 359, 16)):
+            bgr = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+            for image_format in (4, 5, 6, 16, 17, 18):
+                with self.subTest(size=(width, height), padding=padding, image_format=image_format):
+                    raw = rng.integers(0, 256, (height, width + padding, 4), dtype=np.uint8)
+                    raw[:, :width, :3] = bgr if image_format < 16 else bgr[:, :, ::-1]
+                    frame = self.reply(image_format, raw.tobytes() + b"\x99" * 5, width=width,
+                                       height=height, stride=(width + padding) * 4)
+                    self.assertEqual((frame.shape, frame.dtype), ((height, width, 3), np.uint8))
+                    self.assertTrue(np.array_equal(frame, bgr))
+                    self.assertTrue(frame.flags.c_contiguous)
 
     def test_an_unsupported_pixel_format_is_rejected(self):
         # 22 is A2RGB30_Premultiplied: 32 bits per pixel, but 10-bit channels.
