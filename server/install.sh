@@ -13,8 +13,8 @@ Usage: bash server/install.sh [--model-path /path/to/checkpoint]
 用法：bash server/install.sh [--model-path /模型目录]
 Installs build tools, CUDA 13.0 if needed, Python 3.13 and server dependencies.
 自动安装编译工具、缺失的 CUDA 13.0、Python 3.13 和服务端依赖。
-Automatic system setup supports Ubuntu 22.04/24.04 x86_64 (including WSL2).
-自动配置系统环境支持 Ubuntu 22.04/24.04 x86_64（含 WSL2）。
+Automatic system setup supports Ubuntu 22.04/24.04 on x86_64 (including WSL2) and aarch64 (such as DGX Spark, experimental).
+自动配置系统环境支持 x86_64（含 WSL2）和 aarch64（如 DGX Spark，实验性）上的 Ubuntu 22.04/24.04。
 Other Linux distributions need a C++ compiler and CUDA 13.0/13.3 preinstalled.
 其他 Linux 发行版需预装 C++ 编译器和 CUDA 13.0/13.3。
 Prompts for a local Lumine 2 checkpoint if no path was supplied or saved.
@@ -34,7 +34,13 @@ done
 trap 'printf "Installation failed at line %s. Fix the error above and rerun install.sh.\n" "$LINENO" >&2' ERR
 # 开始前：检查系统并确定模型路径；参数优先于上次保存的设置。
 # Before installation: check the OS and resolve the model path; arguments override saved settings.
-[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'Run this script in Linux x86_64 / WSL2, not Windows PowerShell.'
+# NVIDIA 的 CUDA 软件源：x86_64 为 x86_64，aarch64（DGX Spark 等）为 sbsa。
+# NVIDIA's CUDA repository: x86_64 on x86_64, sbsa on aarch64 (DGX Spark and others).
+case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64) CUDA_REPO_ARCH=x86_64 ;;
+    Linux/aarch64) CUDA_REPO_ARCH=sbsa ;;
+    *) fail 'Run this script on Linux x86_64 / aarch64 or in WSL2, not in Windows PowerShell.' ;;
+esac
 cd "$APP_DIR"
 if [[ -f "$CACHE_DIR/launch.env" ]]; then
     source "$CACHE_DIR/launch.env"
@@ -102,7 +108,7 @@ if [[ -z "$CUDA_ROOT" ]]; then
     ((AUTO_UBUNTU)) || fail 'Install CUDA Toolkit 13.0 or 13.3, then set CUDA_HOME and rerun.'
     mkdir -p "$CACHE_DIR"
     curl --fail --location --retry 3 \
-        "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/x86_64/cuda-keyring_1.1-1_all.deb" \
+        "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/${CUDA_REPO_ARCH}/cuda-keyring_1.1-1_all.deb" \
         -o "$CACHE_DIR/cuda-keyring.deb"
     as_root dpkg -i "$CACHE_DIR/cuda-keyring.deb"
     as_root apt-get update
@@ -139,15 +145,22 @@ PYTHON="$APP_DIR/.venv/bin/python"
 # Install CUDA-enabled PyTorch first, then compile project CUDA extensions against it.
 "$PYTHON" -m pip install --upgrade pip setuptools wheel packaging ninja
 "$PYTHON" -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
-"$PYTHON" -m pip install --no-build-isolation -e "$APP_DIR"
 GPU_ARCH=$("$PYTHON" -c 'import torch; m,n=torch.cuda.get_device_capability(); print(f"{m}{n}")')
+if [[ "$GPU_ARCH" == 121 ]]; then
+    # DGX Spark（GB10，SM121）：aarch64 没有预编译的 flash-attn；只编译可在 SM121 上运行的 SM120 代码。
+    # DGX Spark (GB10, SM121): flash-attn has no aarch64 wheel; build only SM120 code, which runs on SM121.
+    export FLASH_ATTN_CUDA_ARCHS=${FLASH_ATTN_CUDA_ARCHS:-120}
+fi
+"$PYTHON" -m pip install --no-build-isolation -e "$APP_DIR"
 if [[ "$GPU_ARCH" == 90 ]]; then
     # Hopper 额外安装 FA3；RTX 5090（SM120）无需这一项。
     # Install FA3 additionally on Hopper; RTX 5090 (SM120) skips this step.
     "$PYTHON" -m pip install --no-build-isolation \
         'git+https://github.com/Dao-AILab/flash-attention.git@v2.8.3#subdirectory=hopper'
+elif [[ "$GPU_ARCH" == 121 ]]; then
+    printf 'SM121（DGX Spark）支持为实验性：预填充使用 Triton FP8 路径。\nSM121 (DGX Spark) support is experimental: prefill uses the Triton FP8 path.\n'
 elif [[ "$GPU_ARCH" != 120 ]]; then
-    fail "Automatic setup targets SM120 / SM90; detected SM$GPU_ARCH. With several GPUs, select the inference GPU first: export CUDA_VISIBLE_DEVICES=GPU-<uuid> (nvidia-smi --query-gpu=name,uuid --format=csv). See docs/INSTALL.md."
+    fail "Automatic setup targets SM120 / SM121 / SM90; detected SM$GPU_ARCH. With several GPUs, select the inference GPU first: export CUDA_VISIBLE_DEVICES=GPU-<uuid> (nvidia-smi --query-gpu=name,uuid --format=csv). See docs/INSTALL.md."
 fi
 
 # 4/4 · 验证并保存 / Verify and save
