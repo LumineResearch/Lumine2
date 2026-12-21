@@ -527,6 +527,37 @@ class RunLoopTests(unittest.TestCase):
         self.assertEqual({0: "discarded", 1: "executed", 2: "executed"}, statuses)
         self.assertEqual(2, len(game.stepped))
 
+    def test_the_pointer_is_recentered_after_a_mouse_takeover_that_outlasts_the_pause(self):
+        control = RunControl()
+        model = FakeModel()
+        guard = FakeMouseGuard()
+        seen = {}
+
+        def on_observe(count):
+            if count == 2:
+                control.handle("pause")
+
+        game = FakeGame(control, on_observe)
+
+        def script(output):
+            output.wait_for("[Paused] Inputs released")
+            guard.paused = True  # the user grabs the mouse to click Resume
+            control.handle("resume")
+            output.wait_for("[Paused: user mouse takeover")
+            self.wait_for_idle_rounds(game)
+            seen["centered_during_takeover"] = len(game.centered)
+            seen["calls_during_takeover"] = len(model.calls)
+            seen["cleared"] = time.monotonic()
+            guard.paused = False
+
+        _, output = self.run_loop(game, model, control, 3, script=script, mouse_guard=guard)
+        self.assertEqual(0, seen["centered_during_takeover"])
+        self.assertEqual(1, seen["calls_during_takeover"])
+        self.assertEqual(1, len(game.centered))
+        self.assertGreater(game.centered[0], seen["cleared"])
+        self.assertGreater(model.calls[1][0], game.centered[0])  # centered before the next request
+        self.assertEqual(1, output.count("[Resumed] Focusing the game"))
+
     def test_a_pause_during_a_batch_stops_it_after_the_current_slice(self):
         control = RunControl()
         paused_once = []

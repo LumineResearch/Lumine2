@@ -265,6 +265,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                     if paused_by != pause:
                         paused_by = pause
                         if pause == "control":
+                            # The user may leave the pointer anywhere. The flag stays
+                            # set until a frame is observed again, also when a mouse
+                            # takeover outlasts this pause.
+                            recenter_pointer = True
                             print("[Paused] Inputs released; waiting for Ctrl+F11 or a launcher's "
                                   "'resume'.", flush=True)
                         else:
@@ -291,13 +295,12 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                     flush_records()
                     game._wait(0.02)
                     continue
-                elif paused_by == "control":
+                elif paused_by is not None:
                     paused_by = None
-                    recenter_pointer = True
-                    print("[Resumed] Focusing the game and continuing.", flush=True)
-                elif paused_by == "mouse":
-                    paused_by = None
-                    print("[Resumed] User mouse idle; resuming control.", flush=True)
+                    if recenter_pointer:
+                        print("[Resumed] Focusing the game and continuing.", flush=True)
+                    else:
+                        print("[Resumed] User mouse idle; resuming control.", flush=True)
 
                 if executing is not None and executing.done():
                     collect_action()
