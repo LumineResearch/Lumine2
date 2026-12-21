@@ -420,8 +420,8 @@ class RunLoopTests(unittest.TestCase):
         game = FakeGame(control, on_observe)
         records, output = self.run_loop(game, model, control, 6)
         self.assertEqual(6, len(model.calls))
-        # The third request was already on its way; after it, none until resume.
-        during = [at for at, _ in model.calls if moments["paused"] + 0.05 < at < moments["resumed"]]
+        # The pause came while the third frame was awaited: that frame is not sent either.
+        during = [at for at, _ in model.calls if moments["paused"] < at < moments["resumed"]]
         self.assertEqual([], during)
         self.assertTrue(any(moments["paused"] < at < moments["resumed"] for at in game.no_op_times))
         # The user may have moved the pointer while paused: it goes back into the game once.
@@ -490,6 +490,42 @@ class RunLoopTests(unittest.TestCase):
         records, _ = self.run_loop(game, model, control, 3, script=script, mouse_guard=guard)
         self.assert_old_reply_was_discarded(game, model, records)
         self.assertEqual([], game.centered)  # only a pause by hotkey or launcher recenters
+
+    def test_a_pause_during_the_wait_for_a_frame_sends_no_request_and_keeps_the_pointer(self):
+        control = RunControl()
+        model = FakeModel()
+        seen = {}
+
+        def on_observe(count):
+            # The pause arrives while observe() waits for a fresh frame.
+            if count == 2:
+                control.handle("pause")
+            elif count == 3:  # the first frame after the resume, with the pointer still to center
+                seen["calls_before"] = len(model.calls)
+                control.handle("pause")
+
+        game = FakeGame(control, on_observe)
+
+        def script(output):
+            output.wait_for("[Paused] Inputs released")
+            self.wait_for_idle_rounds(game)
+            seen["calls_in_first_pause"] = len(model.calls)
+            control.handle("resume")
+            output.wait_for("[Paused] Inputs released", 2)
+            self.wait_for_idle_rounds(game)
+            seen["calls_in_second_pause"] = len(model.calls)
+            seen["centered_in_second_pause"] = len(game.centered)
+            control.handle("resume")
+
+        records, _ = self.run_loop(game, model, control, 3, script=script)
+        self.assertEqual({"calls_before": 1, "calls_in_first_pause": 1, "calls_in_second_pause": 1,
+                          "centered_in_second_pause": 0}, seen)
+        self.assertEqual(1, len(game.centered))  # once, with the first frame that is sent again
+        self.assertEqual(3, len(model.calls))
+        # The action for the frame before the pause was ready but had not started: it is dropped.
+        statuses = {record["observation_index"]: record["action_status"] for record in records}
+        self.assertEqual({0: "discarded", 1: "executed", 2: "executed"}, statuses)
+        self.assertEqual(2, len(game.stepped))
 
     def test_a_pause_during_a_batch_stops_it_after_the_current_slice(self):
         control = RunControl()

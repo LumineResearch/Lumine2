@@ -180,6 +180,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
             obs, metadata = game.observe()
         except InputPaused:
             return None  # paused while waiting for the game's focus
+        if run_paused() or generation != pause_generation():
+            # Paused while waiting for a fresh frame: send nothing and leave
+            # the pointer to the user. The next frame is taken after the resume.
+            return None
         if recenter_pointer:
             # observe() has focused the game again; the pointer may still be
             # wherever the user left it during the pause.
@@ -277,7 +281,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                     if executing is None:
                         game._execute_no_op_action()
                     if queued is not None:
-                        _, qrec = queued
+                        _, qrec, _ = queued
                         qrec["action_status"] = "discarded"
                         queued = None
                     if pending is not None and pending.done():
@@ -314,7 +318,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                         invalid_actions = 0
                         retry.reset()
                         record["action_status"] = "queued"
-                        queued = (action, record)
+                        queued = (action, record, pending_generation)
                     else:
                         invalid_output = ("error" not in record or
                                           (record.get("error_phase") == "parse"
@@ -372,8 +376,14 @@ def run_loop(game, model_client, args, fout, *, system_prompt, control=None, ins
                         if recovery_record is None:
                             pending = submit_observation()
 
+                if queued is not None and queued[2] != pause_generation():
+                    # Paused since the last check above, for example while the
+                    # next frame was awaited: this action must not start now.
+                    queued[1]["action_status"] = "discarded"
+                    queued = None
+
                 if executing is None and queued is not None:
-                    action, active_record = queued
+                    action, active_record, _ = queued
                     queued = None
                     game._check_stop()
                     active_timing = {}
