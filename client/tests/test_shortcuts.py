@@ -64,7 +64,7 @@ class ShortcutTests(unittest.TestCase):
         self.root = Path(self.tmp.name) / "Lumine 2 $HOME's \"copy\" 100%"
         (self.root / "docs").mkdir(parents=True)
         shutil.copy2(ROOT / "shortcuts.sh", self.root / "shortcuts.sh")
-        (self.root / "docs" / "icon.svg").write_text("<svg/>")
+        (self.root / "docs" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
         self.data = Path(self.tmp.name) / "data"
         self.desk = Path(self.tmp.name) / "Desktop"
         self.log = Path(self.tmp.name) / "calls.txt"
@@ -102,7 +102,8 @@ class ShortcutTests(unittest.TestCase):
         for part, name in (("client", "Lumine 2 Client"), ("server", "Lumine 2 Server")):
             values = self.entry(self.data / "applications", part)
             self.assertEqual(values["Name"], name)
-            self.assertEqual(values["Icon"], str(self.root / "docs" / "icon.svg"))
+            # The PNG: desktops draw an SVG icon with different renderers (KDE: QtSvg).
+            self.assertEqual(values["Icon"], str(self.root / "docs" / "icon.png"))
             self.assertEqual(values["Terminal"], "true")
         self.assertFalse(self.desk.exists())
 
@@ -114,7 +115,8 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual(calls, [f"{self.root / 'client'}|run.py"])
         self.log.unlink()
         calls = self.launch(self.entry(self.data / "applications", "server"))
-        self.assertEqual(calls, [f"{self.root / 'server'}|"])
+        # As in the Quick Start: without it the server resets the session after 10 s idle.
+        self.assertEqual(calls, [f"{self.root / 'server'}|--idle-reset-secs 3600"])
 
     def test_only_installed_parts_and_the_desktop_on_request(self):
         self.install("client")
@@ -123,7 +125,7 @@ class ShortcutTests(unittest.TestCase):
         self.assertFalse((self.data / "applications" / "lumine2-server.desktop").exists())
         desktop_file = self.desk / "lumine2-client.desktop"
         self.assertTrue(os.access(desktop_file, os.X_OK))
-        self.assertEqual(self.entry(self.desk, "client")["Icon"], str(self.root / "docs" / "icon.svg"))
+        self.assertEqual(self.entry(self.desk, "client")["Icon"], str(self.root / "docs" / "icon.png"))
         result = self.run_script("--remove")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(desktop_file.exists())
@@ -134,6 +136,15 @@ class ShortcutTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Neither the server nor the client is installed", result.stderr)
         self.assertFalse((self.data / "applications").exists())
+
+
+@unittest.skipUnless((ROOT / "docs" / "icon.svg").is_file(), "Requires the repository's docs folder")
+class VectorIconTests(unittest.TestCase):
+    def test_the_vector_icon_needs_no_filters_masks_images_or_clipping(self):
+        # Simple renderers such as QtSvg skip these and drew a black square instead of the ring.
+        source = (ROOT / "docs" / "icon.svg").read_text(encoding="utf-8")
+        for feature in ("<filter", "<mask", "<image", "clip-path", "<use"):
+            self.assertNotIn(feature, source)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Add the installed parts of Lumine 2 to the application menu, with the Lumine 2 icon (docs/icon.svg).
-# 将已安装的 Lumine 2 组件加入应用菜单，并使用 Lumine 2 图标（docs/icon.svg）。
+# Add the installed parts of Lumine 2 to the application menu, with the Lumine 2 icon (docs/icon.png).
+# 将已安装的 Lumine 2 组件加入应用菜单，并使用 Lumine 2 图标（docs/icon.png）。
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 usage() {
@@ -70,14 +70,16 @@ if ((REMOVE)); then
     exit 0
 fi
 ((${#entries[@]})) || fail 'Neither the server nor the client is installed here. Run server/install.sh or client/install.sh first.'
-ICON=$ROOT/docs/icon.svg
+# The PNG, not the SVG: desktops draw SVG icons with different renderers (KDE Plasma: QtSvg).
+ICON=$ROOT/docs/icon.png
 [[ -f $ICON ]] || fail "Missing $ICON"
 
 mkdir -p -- "$MENU"
 for part in "${entries[@]}"; do
     file="$MENU/lumine2-$part.desktop"
     if [[ $part == server ]]; then
-        write_entry "$file" 'Lumine 2 Server' 'Start the Lumine 2 inference server' "$ROOT/server" 'bash start.sh'
+        write_entry "$file" 'Lumine 2 Server' 'Start the Lumine 2 inference server' "$ROOT/server" \
+            'bash start.sh --idle-reset-secs 3600'
     else
         write_entry "$file" 'Lumine 2 Client' 'Play a game with Lumine 2' "$ROOT/client" './.venv/bin/python run.py'
     fi

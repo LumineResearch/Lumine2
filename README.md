@@ -185,7 +185,7 @@ powershell -ExecutionPolicy Bypass -File .\shortcuts.ps1 -Desktop
 bash shortcuts.sh --desktop
 ```
 
-Only the parts installed in this folder get a shortcut. Each opens a terminal that stays open: the server starts with `start.ps1` / `start.sh` and its saved model path, and the client asks which game to play and uses [client/config.json](client/config.json) for the task and process name. Set `MODEL_API_URL` in your user environment if the server runs on another machine. GNOME shows no desktop icons by default; the application menu entry works there.
+Only the parts installed in this folder get a shortcut. On Windows the Server shortcut is for a [native Windows server](server/docs/INSTALL.md#native-windows): with the default setup, where Server runs in WSL2, only the Client shortcut is created and you keep starting Server from WSL2 as in step 2. Each shortcut opens a terminal that stays open: the server starts with `start.ps1` / `start.sh`, its saved model path and `--idle-reset-secs 3600` as in step 2, and the client asks which game to play and uses [client/config.json](client/config.json) for the task and process name. Set `MODEL_API_URL` in your user environment if the server runs on another machine. GNOME shows no desktop icons by default; the application menu entry works there.
 
 </details>
 
