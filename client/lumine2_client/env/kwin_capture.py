@@ -30,6 +30,9 @@ _MAX_FPS = 15
 # How often the capture checks which monitor the game window is on: it can be
 # moved (or go fullscreen elsewhere) during a run.
 SCREEN_CHECK_SECONDS = 1.0
+# How long an observation waits for the frame it asked for before it takes the
+# newest one instead. A capture takes about 10 ms; this only bounds a stalled KWin.
+FRESH_FRAME_SECONDS = 0.25
 CAPTURE_OPTIONS = {"include-cursor": ("b", True)}
 
 
@@ -204,6 +207,11 @@ class KWinCapture:
         self._screen = None
         self._lock = threading.Lock()
         self._closed = False
+        # Guards the three fields below; wakes the capture loop and fresh_frame().
+        self._changed = threading.Condition()
+        self._frame_wanted = False
+        self._newest_capture = None  # when the capture of the newest stored frame began
+        self._ended = False
 
     def start(self):
         self._thread = threading.Thread(target=self._run, name="kwin-capture", daemon=True)
@@ -218,6 +226,23 @@ class KWinCapture:
     def wait_for_first_frame(self, timeout=FIRST_FRAME_SECONDS):
         if not self._first_frame.wait(timeout):
             print("KWin capture has not delivered a frame yet; still waiting.", flush=True)
+
+    def fresh_frame(self, timeout=FRESH_FRAME_SECONDS):
+        """Take a frame now and wait until it is stored; False if none arrived in time.
+
+        Between two captures the newest frame is up to one interval old (125 ms
+        at the default rate). A screenshot costs the compositor several
+        milliseconds of CPU time, so an observation asks for one when it needs it
+        instead of the rate being raised for frames that nobody reads.
+        """
+        asked = time.monotonic()
+        with self._changed:
+            self._frame_wanted = True
+            self._changed.notify_all()
+            self._changed.wait_for(
+                lambda: self._ended or (self._newest_capture is not None
+                                        and self._newest_capture >= asked), timeout)
+            return self._newest_capture is not None and self._newest_capture >= asked
 
     def _run(self):
         connection = None
@@ -257,6 +282,10 @@ class KWinCapture:
                             print(f"The game window moved to monitor {found}; capturing that one.",
                                   flush=True)
                         screen = found
+                    with self._changed:
+                        # A request from here on is answered by this capture; one
+                        # that arrives while it runs gets the next.
+                        self._frame_wanted = False
                     started = time.monotonic()
                     frame = _capture_screen(connection, screen)
                 except Exception as exc:
@@ -268,18 +297,27 @@ class KWinCapture:
                 # time its pixels had been read and converted.
                 self._store_frame(frame, captured_monotonic=started)
                 self._first_frame.set()
-                delay = started + period - time.monotonic()
-                if delay > 0:
-                    self._stop.wait(delay)
+                with self._changed:
+                    self._newest_capture = started
+                    self._changed.notify_all()
+                    delay = started + period - time.monotonic()
+                    if delay > 0:
+                        self._changed.wait_for(
+                            lambda: self._frame_wanted or self._stop.is_set(), delay)
         except Exception as exc:
             if not self._stop.is_set() and not self._stop_event.is_set():
                 self._capture_failed(exc)
         finally:
             if connection is not None:
                 connection.close()
+            with self._changed:
+                self._ended = True
+                self._changed.notify_all()
 
     def stop(self):
         self._stop.set()
+        with self._changed:
+            self._changed.notify_all()
         if self._thread is not None:
             self._thread.join(3)
         if not self._closed:

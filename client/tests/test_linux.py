@@ -1267,6 +1267,36 @@ class GameEnvTests(unittest.TestCase):
         self.assertEqual(self.inputs.log, [("key", "w", False), ("key", "w", True)])
         self.assertEqual(env.active_keys, {"w"})
 
+    def observing_env(self):
+        """An env after reset whose screen holds one frame (value 9) and does not repaint."""
+        env = game_env.GeneralGameEnv()
+        self.addCleanup(env.close)
+        self.desktop.store_frame(np.full((4, 6, 3), 9, dtype=np.uint8))
+        env.reset()
+        return env
+
+    def test_a_capture_that_takes_frames_on_request_is_asked_before_an_observation(self):
+        env = self.observing_env()
+        asked = []
+
+        def fresh_frame():
+            asked.append(env.frame_num)
+            self.desktop.store_frame(np.full((4, 6, 3), 200, dtype=np.uint8))  # the screen now
+            return True
+
+        self.desktop.fresh_frame = fresh_frame
+        frame, metadata = env.observe()
+        self.assertEqual(asked, [1])
+        self.assertEqual(int(frame[0, 0, 0]), 200)
+        self.assertEqual(metadata["observation_frame_id"], 2)
+
+    def test_an_unanswered_frame_request_leaves_the_newest_frame(self):
+        env = self.observing_env()
+        self.desktop.fresh_frame = lambda: False
+        frame, metadata = env.observe()
+        self.assertEqual(int(frame[0, 0, 0]), 9)
+        self.assertEqual(metadata["observation_frame_id"], 1)
+
     def test_a_frame_dated_by_its_capture_shows_that_moment_on_both_clocks(self):
         env = game_env.GeneralGameEnv()
         self.addCleanup(env.close)
@@ -1725,6 +1755,67 @@ class KWinCaptureTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertIsNotNone(stored[0])
         self.assertLessEqual(stored[0], began[0])
+
+    def test_a_requested_frame_does_not_wait_for_the_interval(self):
+        control, stored, _ = self.running(lambda connection, screen: self.frame(), fps=1)
+        self.assertTrue(self.wait_until(lambda: stored))
+        asked = time.monotonic()
+        self.assertTrue(control.fresh_frame())  # gives up long before the next second
+        self.assertGreaterEqual(stored[-1], asked)
+
+    def test_a_capture_begun_before_the_request_does_not_answer_it(self):
+        under_way, finish, begun, asked, answered = threading.Event(), threading.Event(), [], [], []
+        self.addCleanup(finish.set)
+
+        def capture_screen(connection, screen):
+            begun.append(time.monotonic())
+            if len(begun) == 2:
+                under_way.set()
+                finish.wait(5)
+            return self.frame()
+
+        control, stored, _ = self.running(capture_screen, fps=15)
+        self.assertTrue(under_way.wait(5))
+
+        def ask():
+            asked.append(time.monotonic())
+            answered.append((control.fresh_frame(timeout=5), stored[-1]))
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        time.sleep(0.05)  # the request is waiting while the second screenshot is still taken
+        finish.set()
+        thread.join(5)
+        (arrived, captured), = answered
+        self.assertTrue(arrived)
+        self.assertGreaterEqual(captured, asked[0])
+        self.assertGreater(captured, begun[1])
+
+    def test_a_request_gives_up_when_no_frame_arrives(self):
+        hung, taken = threading.Event(), []
+        self.addCleanup(hung.set)
+
+        def capture_screen(connection, screen):
+            taken.append(screen)
+            if len(taken) > 1:
+                hung.wait(5)  # after the first frame KWin stops answering
+            return self.frame()
+
+        control, stored, _ = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: stored))
+        started = time.monotonic()
+        self.assertFalse(control.fresh_frame(timeout=0.05))
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_request_returns_at_once_after_the_capture_has_ended(self):
+        def capture_screen(connection, screen):
+            raise RuntimeError("KWin is gone")
+
+        control, _, failed = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: failed))
+        started = time.monotonic()
+        self.assertFalse(control.fresh_frame(timeout=5))
+        self.assertLess(time.monotonic() - started, 1)
 
 
 @unittest.skipUnless(LINUX, "Linux backend")
