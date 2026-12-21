@@ -21,6 +21,7 @@ import numpy as np
 
 from lumine2_client.env import platform_modules
 from lumine2_client.env.action_continuity import Observation
+from lumine2_client.run_control import InputPaused
 
 desktop, inputs = platform_modules()
 CAPTURE_BEFORE_COUNTDOWN = desktop.CAPTURE_BEFORE_COUNTDOWN
@@ -103,8 +104,13 @@ class ActionTimer:
 
 
 class GeneralGameEnv(gym.Env):
+    # Set by Ctrl+F11 or a launcher's "pause" (--stdin-commands): focus waits and running
+    # batches end with InputPaused instead of continuing.
+    pause_event = None
+
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None, window_id=None, crop_to_window=True):
+                 *, stop_event=None, process_name=None, window_id=None, crop_to_window=True,
+                 pause_event=None):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
@@ -129,6 +135,7 @@ class GeneralGameEnv(gym.Env):
         self.frame_lock = threading.Lock()
         self.running = True
         self.stop_event = stop_event if stop_event is not None else threading.Event()
+        self.pause_event = pause_event
         self.capture_closed = threading.Event()
         self.capture_error = None
         self.capture_control = None
@@ -148,6 +155,10 @@ class GeneralGameEnv(gym.Env):
             raise KeyboardInterrupt
         if not self.running:
             raise RuntimeError("Environment is closed")
+
+    def _check_paused(self):
+        if self.pause_event is not None and self.pause_event.is_set():
+            raise InputPaused
 
     def _wait(self, seconds):
         if self._executing_realtime and seconds > 0 and not self.stop_event.is_set():
@@ -346,9 +357,7 @@ class GeneralGameEnv(gym.Env):
         set_capture_window = getattr(desktop, "set_capture_window", None)
         if set_capture_window is not None:
             set_capture_window(self.game_hwnd)
-        center_pointer = getattr(desktop, "center_pointer", None)
-        if center_pointer is not None:
-            center_pointer(self.game_hwnd)
+        self.center_pointer()
         if desktop.capslock_on():
             self.active_keys.add("capslock")
             try:
@@ -363,6 +372,13 @@ class GeneralGameEnv(gym.Env):
                 self.frame_buffer = None
         return self._get_obs()
 
+
+    def center_pointer(self):
+        """Place the pointer in the game window: before the first action, and after a
+        pause, during which the user may have moved it anywhere."""
+        center = getattr(desktop, "center_pointer", None)
+        if center is not None:
+            center(self.game_hwnd)
 
     def _attach_game(self):
         windows = desktop.find_game_windows(self.process_name)
@@ -438,6 +454,9 @@ class GeneralGameEnv(gym.Env):
         deadline = time.monotonic() + timeout
         while True:
             self._check_stop()
+            # A paused run does not need the focus back; switching away to
+            # another window while paused must not end the run after 10 seconds.
+            self._check_paused()
             if not desktop.window_exists(self.game_hwnd):
                 raise RuntimeError("The selected game window has closed")
             if desktop.foreground_window() == self.game_hwnd:
@@ -509,6 +528,7 @@ class GeneralGameEnv(gym.Env):
 
     def _check_realtime_input(self):
         self._check_stop()
+        self._check_paused()
         if self._executing_realtime:
             self._assert_game_focus()
 
@@ -534,9 +554,9 @@ class GeneralGameEnv(gym.Env):
         started = time.monotonic()
         focus_wait_before = self._focus_wait_seconds
         desired = {key if key in MOUSE_BUTTON_MAPPING else key.lower() for key in keys}
-        # Reserve the stop chord for the operator.
+        # Reserve the stop and pause chords for the operator.
         if desired & {"ctrl", "ctrlleft", "ctrlright"}:
-            desired.discard("f12")
+            desired -= {"f11", "f12"}
         self._release_keys(self.active_keys - desired)
         # Real-time handoffs preserve held keys/buttons without sending a new
         # down event. Paused callers retain their existing repeat behavior.

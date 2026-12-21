@@ -282,7 +282,8 @@ def capslock_on():
 
 
 def stop_chord_reader():
-    """Return (pressed, close) for Ctrl+F12.
+    """Return (pressed, close) for Ctrl+F12; pressed("f11") reads Ctrl+F11, the
+    pause chord, the same way.
 
     Keyboards are read directly where the user may (the 'input' group), which
     works in every window. The X server's key state covers X11 sessions and,
@@ -292,25 +293,26 @@ def stop_chord_reader():
     display = linux_x11.open_display()  # a connection of its own for the watcher thread
     retry_at = 0.0
     if keyboards:
-        print(f"Ctrl+F12 is read from {len(keyboards)} keyboard device(s) and works in "
-              "every window.", flush=True)
+        print(f"Ctrl+F12 and Ctrl+F11 are read from {len(keyboards)} keyboard device(s) and "
+              "work in every window.", flush=True)
     elif display is not None:
-        print("Ctrl+F12 works while an X11/XWayland window (such as a Proton game) has focus; "
-              "elsewhere, press Ctrl+C in this terminal.", flush=True)
+        print("Ctrl+F12 and Ctrl+F11 work while an X11/XWayland window (such as a Proton game) "
+              "has focus; elsewhere, press Ctrl+C in this terminal.", flush=True)
     else:
-        print("WARNING: Ctrl+F12 is unavailable (no readable keyboard device and no X server). "
-              "Stop with Ctrl+C in this terminal.", flush=True)
+        print("WARNING: Ctrl+F12 and Ctrl+F11 are unavailable (no readable keyboard device and "
+              "no X server). Stop with Ctrl+C in this terminal.", flush=True)
 
-    def pressed():
+    def pressed(key="f12"):
         nonlocal display, retry_at
-        if keyboards and linux_input.stop_chord_pressed(keyboards):
+        code = linux_input.KEYBOARD_MAPPING[key]
+        if keyboards and linux_input.stop_chord_pressed(keyboards, code):
             return True
         if display is None and time.monotonic() >= retry_at:
             retry_at = time.monotonic() + X11_RETRY_SECONDS
             display = linux_x11.open_display()
         if display is not None:
             try:
-                return display.stop_chord_pressed()
+                return display.stop_chord_pressed(code)
             except RuntimeError:  # the X server went away; it is retried above
                 display.close()
                 display = None
