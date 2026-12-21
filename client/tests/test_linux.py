@@ -194,7 +194,10 @@ class UinputTests(unittest.TestCase):
         self.assertEqual(keys, {0x110})  # one button, so libinput adopts it as a pointer
         axes = {argument for request, argument in self.kernel.ioctls if request == 0x40045567}
         self.assertEqual(axes, {0, 1})  # UI_SET_ABSBIT: ABS_X, ABS_Y
-        ranges = [struct.unpack("HxxiiiiII", argument)
+        # struct uinput_abs_setup: __u16 code, padding, six __s32 of input_absinfo.
+        self.assertEqual(linux_input._ABS_SETUP.format, "Hxxiiiiii")
+        self.assertEqual(linux_input._ABS_SETUP.size, 28)
+        ranges = [struct.unpack("Hxxiiiiii", argument)
                   for request, argument in self.kernel.ioctls if request == 0x401C5504]
         self.assertEqual([(code, low, high) for code, _, low, high, *_ in ranges],
                          [(0, 0, 65535), (1, 0, 65535)])  # UI_ABS_SETUP
@@ -208,10 +211,31 @@ class UinputTests(unittest.TestCase):
         self.assertTrue(linux_input.place_pointer(7080, 1080, desktop))
         self.assertTrue(linux_input.place_pointer(-50, 99999, desktop))  # clamped
         self.assertEqual(self.kernel.written, [
-            event(3, 0, round(7080 * 65535 / 8999)) + event(3, 1, round(1080 * 65535 / 2159)) + SYN,
+            event(3, 0, int(7080.5 * 65536 / 9000)) + event(3, 1, int(1080.5 * 65536 / 2160)) + SYN,
             event(3, 0, 0) + event(3, 1, 65535) + SYN,
         ])
         self.assertFalse(linux_input.place_pointer(1, 1, (0, 0, 0, 0)))
+
+    def placed_pixels(self, size, origin=0):
+        """Where libinput puts each pixel of one axis: value * size / (max - min + 1)."""
+        pixels = []
+        for pixel in range(origin, origin + size):
+            del self.kernel.written[:]
+            linux_input.place_pointer(pixel, 0, (origin, 0, size, 1080))
+            # The first event sets ABS_X, or moves it off a repeated value first.
+            values = [struct.unpack_from("llHHi", self.kernel.written[0], offset)[2:]
+                      for offset in range(0, len(self.kernel.written[0]), 24)]
+            value = [value for kind, code, value in values if (kind, code) == (3, 0)][-1]
+            pixels.append(origin + value * size // 65536)
+        return pixels
+
+    def test_every_pixel_is_placed_on_itself(self):
+        # Scaling over size - 1 put x = 1911 of 1920 at 1911.97, a pixel off
+        # for a compositor that rounds; pixel centres survive either rounding.
+        for size in (1920, 2560, 3440, 3840, 9000):
+            with self.subTest(size=size):
+                self.assertEqual(self.placed_pixels(size), list(range(size)))
+        self.assertEqual(self.placed_pixels(1920, origin=-1920), list(range(-1920, 0)))
 
     def test_the_same_spot_twice_still_moves_the_pointer(self):
         # The kernel ignores an absolute value equal to the current one; the
@@ -219,11 +243,52 @@ class UinputTests(unittest.TestCase):
         desktop = (0, 0, 1920, 1080)
         linux_input.place_pointer(960, 540, desktop)
         linux_input.place_pointer(960, 540, desktop)
-        x, y = round(960 * 65535 / 1919), round(540 * 65535 / 1079)
+        x, y = int(960.5 * 65536 / 1920), int(540.5 * 65536 / 1080)
         self.assertEqual(self.kernel.written, [
             event(3, 0, x) + event(3, 1, y) + SYN,
             event(3, 0, x - 1) + event(3, 0, x) + event(3, 1, y) + SYN,
         ])
+
+    def test_the_first_placement_on_the_initial_position_moves_the_pointer(self):
+        # A new device reports 0 on both axes (UI_ABS_SETUP), so a first
+        # placement on that value needs the step off as well.
+        desktop = (0, 0, 70000, 70000)
+        self.assertTrue(linux_input.place_pointer(0, 0, desktop))
+        self.assertEqual(self.kernel.written, [
+            event(3, 0, 1) + event(3, 0, 0) + event(3, 1, 0) + SYN,
+        ])
+
+    def test_a_placement_that_was_not_sent_is_not_remembered(self):
+        desktop = (0, 0, 1920, 1080)
+        x, y = int(960.5 * 65536 / 1920), int(540.5 * 65536 / 1080)
+        self.kernel.accepts = 0
+        self.assertFalse(linux_input.place_pointer(960, 540, desktop))
+        self.kernel.accepts = None
+        del self.kernel.written[:]
+        self.assertTrue(linux_input.place_pointer(960, 540, desktop))
+        self.assertTrue(linux_input.place_pointer(960, 540, desktop))
+        self.assertEqual(self.kernel.written, [
+            event(3, 0, x) + event(3, 1, y) + SYN,  # the device never held this position
+            event(3, 0, x - 1) + event(3, 0, x) + event(3, 1, y) + SYN,
+        ])
+
+    def test_close_reaches_the_pointer_when_the_first_device_fails(self):
+        descriptors = iter((7, 8))
+
+        def failing_destroy(fd, request, argument=0):
+            self.kernel.ioctl(fd, request, argument)
+            if (fd, request) == (7, 0x5502):  # UI_DEV_DESTROY of the first device
+                raise OSError("device is gone")
+            return 0
+
+        with patch("lumine2_client.env.linux_input.os.open", lambda path, flags: next(descriptors)), \
+                patch("lumine2_client.env.linux_input.fcntl.ioctl", failing_destroy):
+            linux_input.open_device()
+            linux_input.open_pointer()
+            with self.assertRaises(OSError):
+                linux_input.close_device()
+        self.assertEqual(self.kernel.closed, [7, 8])
+        self.assertEqual([request for request, _ in self.kernel.ioctls].count(0x5502), 2)
 
     def test_missing_permission_explains_the_udev_rule(self):
         with patch("lumine2_client.env.linux_input.os.open", side_effect=PermissionError):

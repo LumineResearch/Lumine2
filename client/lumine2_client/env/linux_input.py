@@ -163,7 +163,7 @@ def _ioc(direction, kind, number, size):
 
 
 _SETUP = struct.Struct("HHHH80sI")  # struct uinput_setup
-_ABS_SETUP = struct.Struct("HxxiiiiII")  # struct uinput_abs_setup: code, then input_absinfo
+_ABS_SETUP = struct.Struct("Hxxiiiiii")  # struct uinput_abs_setup: code, then input_absinfo
 _EVENT = struct.Struct("llHHi")  # struct input_event; the kernel stamps the time
 UI_DEV_CREATE = _ioc(0, "U", 1, 0)
 UI_DEV_DESTROY = _ioc(0, "U", 2, 0)
@@ -232,6 +232,8 @@ class _Device:
         except BaseException:
             os.close(self.fd)
             raise
+        if absolute:
+            self.placed = (0, 0)  # the axis values the kernel holds: UI_ABS_SETUP set 0
         self.ready_at = time.monotonic() + SETTLE_SECONDS
 
     def emit(self, events):
@@ -282,9 +284,13 @@ def close_device():
     with _lock:
         devices = (_device, _pointer)
         _device = _pointer = None
-    for device in devices:
-        if device is not None:
-            device.close()
+    try:
+        if devices[0] is not None:
+            devices[0].close()
+    finally:
+        # Also when the first close fails: the pointer must not be left behind.
+        if devices[1] is not None:
+            devices[1].close()
 
 
 def _emit(*events):
@@ -325,25 +331,28 @@ def place_pointer(x, y, desktop):
     """
     global _pointer
     left, top, width, height = desktop
-    if width <= 1 or height <= 1:
+    if width <= 0 or height <= 0:
         return False
 
     def scaled(value, origin, size):
-        return min(ABS_RANGE, max(0, round((value - origin) * ABS_RANGE / (size - 1))))
+        # libinput maps an axis value to value * size / (ABS_RANGE + 1), so this
+        # aims at the centre of the pixel, as far from its neighbours as possible.
+        return min(ABS_RANGE, max(0, int((value - origin + 0.5) * (ABS_RANGE + 1) / size)))
 
     with _lock:
         if _pointer is None:
             _pointer = _Device(absolute=True)
         target = (scaled(x, left, width), scaled(y, top, height))
         events = []
-        if target == getattr(_pointer, "placed", None):
+        if target == _pointer.placed:
             # The kernel drops an absolute event that repeats an axis' current
             # value. Placing the pointer on the same spot again, after the user
             # moved it with the real mouse, would then send nothing at all.
             events.append((EV_ABS, ABS_X, target[0] - 1 if target[0] else 1))
         events += [(EV_ABS, ABS_X, target[0]), (EV_ABS, ABS_Y, target[1])]
         sent = _pointer.emit(tuple(events))
-        _pointer.placed = target
+        if sent:
+            _pointer.placed = target
         return sent
 
 
