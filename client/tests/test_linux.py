@@ -1267,6 +1267,14 @@ class GameEnvTests(unittest.TestCase):
         self.assertEqual(self.inputs.log, [("key", "w", False), ("key", "w", True)])
         self.assertEqual(env.active_keys, {"w"})
 
+    def test_a_frame_dated_by_its_capture_shows_that_moment_on_both_clocks(self):
+        env = game_env.GeneralGameEnv()
+        self.addCleanup(env.close)
+        captured, wall_clock = time.monotonic() - 0.5, time.time() - 0.5
+        self.desktop.store_frame(np.full((4, 6, 3), 9, dtype=np.uint8), captured_monotonic=captured)
+        self.assertEqual(env.frame_captured_monotonic, captured)
+        self.assertAlmostEqual(env.frame_captured_at_unix, wall_clock, delta=0.1)
+
     def test_a_closed_game_window_stops_input(self):
         env = self.make_env()
         env.reset()
@@ -1574,7 +1582,7 @@ class KWinCaptureTests(unittest.TestCase):
         frames, failed, closed = [], [], []
         stop = threading.Event()
         control = kwin_capture.KWinCapture(
-            11, store_frame=frames.append, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: frames.append(frame), capture_failed=failed.append,
             capture_closed=lambda: closed.append(True), stop_event=stop)
         with patch.object(kwin_capture, "open_dbus_connection",
                           return_value=self.Connection()), \
@@ -1593,7 +1601,7 @@ class KWinCaptureTests(unittest.TestCase):
     def test_a_window_replaced_during_the_monitor_lookup_gets_its_own_monitor(self):
         frames, failed, captured, looked_up = [], [], [], []
         control = kwin_capture.KWinCapture(
-            11, store_frame=frames.append, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: frames.append(frame), capture_failed=failed.append,
             capture_closed=lambda: None, stop_event=threading.Event())
 
         def screen_for_window(window):
@@ -1639,7 +1647,7 @@ class KWinCaptureTests(unittest.TestCase):
             return np.zeros((1, 1, 3), dtype=np.uint8)
 
         control = kwin_capture.KWinCapture(
-            11, store_frame=lambda frame: None, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: None, capture_failed=failed.append,
             capture_closed=lambda: None, stop_event=threading.Event())
         with patch.object(kwin_capture, "open_dbus_connection",
                           return_value=self.Connection()), \
@@ -1674,6 +1682,49 @@ class KWinCaptureTests(unittest.TestCase):
                                                      frames_wanted=1)
         self.assertEqual(captured, [])
         self.assertEqual([str(exc) for exc in failed], ["no monitor"])
+
+    def running(self, capture_screen, *, fps):
+        """Capture window 11 on DP-4; returns the control, the capture time of each stored
+        frame and the failures."""
+        stored, failed = [], []
+        control = kwin_capture.KWinCapture(
+            11, store_frame=lambda frame, captured_monotonic=None: stored.append(captured_monotonic),
+            capture_failed=failed.append, capture_closed=lambda: None, stop_event=threading.Event())
+        for patcher in (patch.object(kwin_capture, "open_dbus_connection", return_value=self.Connection()),
+                        patch.object(kwin_capture, "screen_for_window", return_value="DP-4"),
+                        patch.object(kwin_capture, "_capture_screen", capture_screen),
+                        patch.dict(os.environ, {"KDE_CAPTURE_FPS": str(fps)})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        control.start()
+        self.addCleanup(control.stop)
+        return control, stored, failed
+
+    @staticmethod
+    def wait_until(condition, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return condition()
+
+    @staticmethod
+    def frame():
+        return np.zeros((1, 1, 3), dtype=np.uint8)
+
+    def test_a_frame_is_dated_from_the_start_of_its_capture(self):
+        # The screen is read when KWin is asked, not when the pixels have arrived.
+        began = []
+
+        def capture_screen(connection, screen):
+            began.append(time.monotonic())
+            time.sleep(0.05)
+            return self.frame()
+
+        _, stored, failed = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: stored))
+        self.assertEqual(failed, [])
+        self.assertIsNotNone(stored[0])
+        self.assertLessEqual(stored[0], began[0])
 
 
 @unittest.skipUnless(LINUX, "Linux backend")

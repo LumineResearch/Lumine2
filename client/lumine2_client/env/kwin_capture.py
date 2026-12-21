@@ -264,7 +264,9 @@ class KWinCapture:
                         break
                     self._capture_failed(exc)
                     return
-                self._store_frame(frame)
+                # The frame shows the screen at the time KWin was asked, not at the
+                # time its pixels had been read and converted.
+                self._store_frame(frame, captured_monotonic=started)
                 self._first_frame.set()
                 delay = started + period - time.monotonic()
                 if delay > 0:

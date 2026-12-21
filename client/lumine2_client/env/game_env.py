@@ -247,8 +247,13 @@ class GeneralGameEnv(gym.Env):
             stop_event=self.stop_event)
 
     def _store_frame(self, frame, *, captured_monotonic=None):
-        captured_monotonic = time.monotonic() if captured_monotonic is None else captured_monotonic
+        now = time.monotonic()
         captured_at_unix = time.time()
+        if captured_monotonic is None:
+            captured_monotonic = now
+        else:
+            # A capture that reports when it read the screen: both clocks show that moment.
+            captured_at_unix -= now - captured_monotonic
         snapshot = frame.copy()
         with self.frame_lock:
             self.frame_buffer = snapshot
