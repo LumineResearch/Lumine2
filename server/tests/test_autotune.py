@@ -185,7 +185,13 @@ class SavedSettingsTest(unittest.TestCase):
                        {"settings": dict(good["settings"], MAX_LEN="bad")},
                        {"settings": dict(good["settings"], MAX_LEN=[131072])},
                        {"settings": dict(good["settings"], KV_CACHE_DTYPE="fp4")},
-                       {"settings": dict(good["settings"], PINNED_EMBED_OFFLOAD="maybe")}):
+                       {"settings": dict(good["settings"], PINNED_EMBED_OFFLOAD="maybe")},
+                       # Integers that config accepts but this tool never writes.
+                       {"settings": dict(good["settings"], MAX_LEN="-5")},
+                       {"settings": dict(good["settings"], MAX_LEN=0)},
+                       {"settings": dict(good["settings"], MAX_LEN="7")},
+                       {"settings": dict(good["settings"], MAX_LEN=262144)},
+                       {"settings": dict(good["settings"], PINNED_EMBED_OFFLOAD="2")}):
             with self.subTest(change=change):
                 self.path.write_text(json.dumps(dict(good, **change)), encoding="utf-8")
                 env = dict(self.env)

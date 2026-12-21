@@ -352,6 +352,11 @@ def _apply_record(env: MutableMapping[str, str], path: Path, log: Callable[[str]
         raise ValueError("settings must be strings or integers")
     tuned = {key: str(value) for key, value in tuned.items()}
     config.validate(dict(tuned))  # raises before anything is copied
+    # config only checks the type. A capacity of 0 or 7 would pass and then fail in the engine,
+    # so a value this tool cannot have written is refused as well.
+    for key, value in tuned.items():
+        if value not in {candidate.env[key] for candidate in CANDIDATES}:
+            raise ValueError(f"{key}={value!r} is not a value python -m sash.autotune saves")
     applied = {key: value for key, value in tuned.items() if key not in env}
     kept = [key for key in tuned if key in env]
     env.update(applied)
