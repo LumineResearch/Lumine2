@@ -44,8 +44,9 @@ class CheckpointTests(unittest.TestCase):
                   str(self.path / "model-00002-of-00002.safetensors"))
 
     def test_shards_open_with_the_platform_backend(self):
+        # ``mmap`` is the safetensors default and is not passed, see the next test.
         real = checkpoint.safe_open
-        for platform, backend in (("win32", "pread"), ("linux", "mmap")):
+        for platform, backend in (("win32", "pread"), ("linux", None)):
             opened = []
 
             def spy(*args, **kwargs):
@@ -57,6 +58,24 @@ class CheckpointTests(unittest.TestCase):
                     mock.patch.object(checkpoint, "safe_open", side_effect=spy):
                 checkpoint.Checkpoint(self.path).close()
                 self.assertEqual(opened, [backend, backend])
+
+    def test_mmap_opens_with_safetensors_older_than_the_backend_argument(self):
+        # safe_open() takes ``backend`` since safetensors 0.8.0. An environment that was
+        # not created by install.sh (ROCm) can hold an older release.
+        real = checkpoint.safe_open
+
+        def safe_open_before_0_8(filename, framework, device="cpu"):
+            return real(filename, framework=framework, device=device)
+
+        with mock.patch.object(checkpoint, "safe_open", safe_open_before_0_8):
+            for backend in (None, "mmap"):
+                with self.subTest(backend=backend), \
+                        mock.patch.object(checkpoint.sys, "platform", "linux"):
+                    sd = checkpoint.Checkpoint(self.path, backend=backend)
+                    try:
+                        self.assertTrue(torch.equal(sd["model.b.i64"], TENSORS["model.b.i64"]))
+                    finally:
+                        sd.close()
 
     def test_both_backends_return_identical_tensors_across_shards(self):
         for backend in ("mmap", "pread"):

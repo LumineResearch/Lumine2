@@ -28,9 +28,13 @@ class Checkpoint:
 
     def __init__(self, path, *, backend=None):
         backend = safetensors_backend() if backend is None else backend
+        # safe_open() takes ``backend`` since safetensors 0.8.0 and maps the file by
+        # default. Leaving the default out keeps older releases working, which an
+        # environment that install.sh did not create (ROCm) may still hold.
+        options = {} if backend == "mmap" else {"backend": backend}
         self.shards, self.owner = {}, {}
         for shard in sorted(Path(path).glob("*.safetensors")):
-            handle = safe_open(shard, framework="pt", device="cpu", backend=backend)
+            handle = safe_open(shard, framework="pt", device="cpu", **options)
             self.shards[shard.name] = handle
             for key in handle.keys():
                 self.owner[key] = shard.name
