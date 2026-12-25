@@ -28,6 +28,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+hud = ["Pillow>=10; sys_platform == 'win32'"]
+
 [project.scripts]
 lumine2-client = "lumine2_client.run:main"
 
