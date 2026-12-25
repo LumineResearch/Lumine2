@@ -117,6 +117,11 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     inference_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-inference")
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
     logger = StepLogger(fout)
+    hud = None
+    if getattr(args, "hud", False):
+        from lumine2_client.hud import StatusHUD
+        hud = StatusHUD()
+        hud.game = game
     pending = executing = queued = None
     active_record = None
     active_timing = {}
@@ -194,7 +199,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     try:
         model_client.reset()
         game.reset()
-        with UserMouseGuard(pause_seconds=user_mouse_pause_secs) as mouse_guard:
+        guard = UserMouseGuard(pause_seconds=user_mouse_pause_secs)
+        if hud:
+            guard.mouse_handler = hud.on_mouse
+        with guard as mouse_guard:
             mouse_paused = False
             pending = submit_observation()
             while True:
@@ -236,6 +244,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
 
                 if pending is not None and pending.done():
                     _, action, record = collect_response(pending)
+                    if hud:
+                        hud.submit(record)
                     pending = None
                     # A failed request must not insert a timed six-frame empty action.
                     if "error" not in record and action:
@@ -363,6 +373,8 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                         record["action_status"] = "discarded"
                 flush_records()
         finally:
+            if hud:
+                hud.close()
             logger.close()
 
 

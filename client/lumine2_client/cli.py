@@ -48,7 +48,11 @@ def parse_args(argv=None):
     parser.add_argument("--stop-on-stdin-close", action="store_true",
                         help="Stop as soon as standard input closes, so that a program which started "
                              "the client (a launcher) can stop it on any system; requires --game")
+    parser.add_argument("--hud", action="store_true",
+                        help="Show the Windows inference HUD (install the hud extra first)")
     args = parser.parse_args(argv)
+    if args.hud and sys.platform != "win32":
+        parser.error("--hud is supported on Windows only")
     if args.stop_on_stdin_close:
         try:
             args.stop_descriptor = sys.stdin.fileno()
