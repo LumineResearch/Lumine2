@@ -208,6 +208,9 @@ class UinputTests(unittest.TestCase):
             self.assertFalse(linux_input.stop_chord_pressed(keyboards))
             held[11] = {97, 88}  # right Ctrl + F12
             self.assertTrue(linux_input.stop_chord_pressed(keyboards))
+            self.assertFalse(linux_input.stop_chord_pressed(keyboards, 87))
+            held[12] = {87}  # F11 on the other keyboard: the pause chord
+            self.assertTrue(linux_input.stop_chord_pressed(keyboards, 87))
 
 
 # A stand-in for gst-launch-1.0: finds the fdsink descriptor and the frame size
@@ -983,6 +986,11 @@ class X11Tests(unittest.TestCase):
         self.assertTrue(pressed())
         key(88, False)
         self.assertFalse(pressed())
+        self.assertFalse(pressed("f11"))
+        key(87, True)  # right Ctrl + F11: the pause chord, not the stop chord
+        self.assertTrue(pressed("f11"))
+        self.assertFalse(pressed())
+        key(87, False)
 
     def test_monitor_geometry(self):
         display = linux_x11.open_display()

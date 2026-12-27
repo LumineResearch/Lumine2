@@ -24,6 +24,7 @@ class Game:
     def __init__(self):
         self.active_keys = {"w"}
         self.stop_event = Event()
+        self.pause_event = Event()
         self.time = 0.20
         self.focus = 1
         self.freshness = None
@@ -219,6 +220,7 @@ class ActionContinuityTests(unittest.TestCase):
                  "scene_change": lambda _: setattr(self.game, "change_scene", True),
                  "stale_observation": lambda _: setattr(self.game, "freshness", 0),
                  "operator_stop": lambda _: self.game.stop_event.set(),
+                 "operator_pause": lambda _: self.game.pause_event.set(),
                  "inference_unavailable": lambda future: future.cancel()}
         for cause, fail in cases.items():
             with self.subTest(cause=cause):
@@ -227,6 +229,20 @@ class ActionContinuityTests(unittest.TestCase):
                 self.assertFalse(keep)
                 self.assertEqual(cause, record["reason"])
                 self.assertEqual(set(), self.game.active_keys)
+
+    def test_pause_ends_the_extension_at_the_next_check(self):
+        keep, record, waits = self.run_handoff(.90, fail=lambda _: self.game.pause_event.set())
+        self.assertFalse(keep)
+        self.assertEqual("operator_pause", record["reason"])
+        self.assertEqual([{"w"}], waits)  # one 12 ms wait, not the whole extension budget
+        self.assertLessEqual(record["extension"]["duration_ms"], 12.001)
+        self.game = Game()
+        self.game.pause_event.set()  # already paused when the batch ends: no extension at all
+        keep, record, waits = self.run_handoff(.90)
+        self.assertFalse(keep)
+        self.assertEqual("operator_pause", record["reason"])
+        self.assertEqual([], waits)
+        self.assertNotIn("extension", record)
 
     def test_unknown_profile_never_continues(self):
         self.adapter = ActionContinuity(ContinuitySettings("adaptive"), {})

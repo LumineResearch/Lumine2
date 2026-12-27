@@ -1,4 +1,4 @@
-"""Ctrl+F12 stop hotkey and the stop event shared by every worker."""
+"""Ctrl+F12 stop hotkey, Ctrl+F11 pause hotkey and the stop event shared by every worker."""
 
 import queue
 import threading
@@ -6,10 +6,13 @@ import threading
 from lumine2_client.env import platform_modules
 
 JOIN_SECONDS = 1  # how long leaving the controller waits for the watcher thread
+PAUSE_KEY = "f11"  # with Ctrl; platform readers take it as chord_pressed(PAUSE_KEY)
 
 
 class StopController:
-    def __init__(self):
+    def __init__(self, on_pause_chord=None):
+        """on_pause_chord is called once for each press of Ctrl+F11."""
+        self.on_pause_chord = on_pause_chord
         self.event = threading.Event()
         self.closed = threading.Event()
         self.thread = None
@@ -22,11 +25,18 @@ class StopController:
             # The thread that polls the reader also closes it, so its keyboard
             # devices and X connection are released even when __exit__ gives
             # up waiting for a poll that hangs.
+            pause_held = False
             try:
                 while not self.closed.wait(0.01):
                     if chord_pressed():
                         self.event.set()
                         return
+                    if self.on_pause_chord is not None:
+                        # Act on the press, not for as long as the chord is held.
+                        held = chord_pressed(PAUSE_KEY)
+                        if held and not pause_held:
+                            self.on_pause_chord()
+                        pause_held = held
             except BaseException:
                 # Without the hotkey the run could no longer be stopped from
                 # inside the game, so a failing reader stops it.

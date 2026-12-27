@@ -300,9 +300,10 @@ def open_keyboards():
     return keyboards
 
 
-def stop_chord_pressed(keyboards):
-    """Report Ctrl+F12 across the given keyboards; unplugged ones are dropped."""
-    ctrl = f12 = False
+def stop_chord_pressed(keyboards, key=KEY_F12):
+    """Report Ctrl+F12 (or Ctrl + another key) across the given keyboards;
+    unplugged ones are dropped."""
+    ctrl = held = False
     for fd in list(keyboards):
         keys = bytearray(_KEY_BITMAP_BYTES)
         try:
@@ -312,8 +313,8 @@ def stop_chord_pressed(keyboards):
             os.close(fd)
             continue
         ctrl = ctrl or _bit(keys, KEY_LEFTCTRL) or _bit(keys, KEY_RIGHTCTRL)
-        f12 = f12 or _bit(keys, KEY_F12)
-    return ctrl and f12
+        held = held or _bit(keys, key)
+    return ctrl and held
 
 
 def _bit(bitmap, code):

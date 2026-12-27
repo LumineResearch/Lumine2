@@ -141,9 +141,15 @@ class ActionContinuity:
             if reason:
                 return False
             motion_reference = previous
+            pause_event = getattr(game, "pause_event", None)
             while True:
                 if game.stop_event.is_set():
                     reason = "operator_stop"
+                    return False
+                if pause_event is not None and pause_event.is_set():
+                    # Paused by hotkey or launcher: the user takes over now, so
+                    # the held control is released without waiting for the reply.
+                    reason = "operator_pause"
                     return False
                 if not focus or game.continuity_focus() != focus:
                     reason = "focus_changed"

@@ -138,7 +138,7 @@ See [configuration C](CONFIGURATION.md#command-line) for startup arguments.
 
 ## 5. Stop & Logs
 
-Press **Ctrl+F12** or **Ctrl+C** to stop. The client releases model-controlled keys.
+Press **Ctrl+F12** or **Ctrl+C** to stop. The client releases model-controlled keys. Press **Ctrl+F11** to pause: the client releases those keys and sends no requests until you press it again, and switching to another window while paused does not end the run. Resuming focuses the game again. The game also receives the key press, and after a pause longer than the server's `--idle-reset-secs` the model starts a new session.
 
 Run logs are saved under `execution_data/` by default, with server settings in the accompanying `.server.jsonl` file.
 
@@ -231,14 +231,14 @@ For a Proton/Wine game, `--process-name` is the same Windows executable name as 
 | Screen capture | **KDE Plasma:** captures the monitor that contains the selected game window through `org.kde.KWin.ScreenShot2`, and follows the window if it moves to another monitor; no screen-sharing dialog appears and `--monitor-index` has no effect. If KWin refuses, the portal is used as on other Wayland desktops. Set `CAPTURE_BACKEND=portal` to force the portal instead. This screenshot API does not ask for consent, so use it only on a trusted desktop. **Other Wayland desktops:** before the countdown, the desktop asks which monitor to share; select the one showing the game. The choice is remembered in `~/.local/state/lumine2-client/`, and `--monitor-index` has no effect. To change it later, remove `~/.local/state/lumine2-client/screencast-restore-token` before starting. A monitor capture includes every window on it, so keep the client terminal and other windows off that monitor or minimize them. **X11:** the X server is captured directly and `--monitor-index` selects the monitor, primary first. |
 | Focus | Focus is tracked for X11 and XWayland windows, which covers Proton/Wine games by default. A native Wayland window, including a nested gamescope, cannot be tracked: the client then refuses to start, because input would keep going to whichever window is in front. Set `LUMINE_ALLOW_UNTRACKED_FOCUS=1` to run anyway under supervision. |
 | Pointer | Linux warps the pointer via X11 (which also avoids KDE screen-edge hot corners; Wayland compositors such as Mutter may ignore `XWarpPointer`), whereas Windows clamps to the visible client area and applies a scoped `ClipCursor` during injected relative movement. Both platforms support `POINTER_CONFINE=0` to disable. |
-| Stopping | **Ctrl+C** in the client terminal always works. **Ctrl+F12** works while an X11/XWayland window such as the game has focus. It works in every window if your user may read keyboard devices (the `input` group); startup prints which case applies. |
+| Stopping | **Ctrl+C** in the client terminal always works. **Ctrl+F12** and **Ctrl+F11** (pause) work while an X11/XWayland window such as the game has focus. They work in every window if your user may read keyboard devices (the `input` group); startup prints which case applies. |
 | Recommended settings | 1080p and 100% display scaling, as on Windows. Instead of disabling "Enhance pointer precision", set the pointer acceleration profile to **flat** with default speed. The virtual mouse appears in the desktop's mouse settings as `Lumine2 virtual input` while the client is running. |
 
 <details>
 <summary>Notes: process names, the stop hotkey and known limits</summary>
 
 - **Process names:** the kernel shortens process names to 15 characters, so `ps` shows `Cyberpunk2077.e`; keep the full executable name in `config.json`. Windows that do not publish `_NET_WM_PID` are matched by `WM_CLASS` or their exact title instead. If the game window is still not found (for example with Flatpak Steam, whose games run in their own process namespace), remove `process_name` for that game from `config.json` and switch to the game during the countdown.
-- **Ctrl+F12 everywhere:** `sudo usermod -aG input "$USER"`, then log in again. On Fedora Atomic systems such as Bazzite, first run `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`. Members of this group can read all keyboard input, so decide whether that fits your machine.
+- **Ctrl+F12 and Ctrl+F11 everywhere:** `sudo usermod -aG input "$USER"`, then log in again. On Fedora Atomic systems such as Bazzite, first run `grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group`. Members of this group can read all keyboard input, so decide whether that fits your machine.
 - **Display scaling:** with scaling other than 100%, the captured monitor is resized to its logical size before the usual resize to 1280×720. If the desktop does not report the monitor size, the picture is fitted into a 1920×1080 frame with black borders; it is never stretched.
 - **Screen sharing (portal):** stopping the share from the desktop's indicator ends capture, and the client exits with a capture error. KDE Plasma's direct KWin backend has no share indicator and no consent dialog.
 
