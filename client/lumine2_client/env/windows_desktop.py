@@ -248,13 +248,14 @@ def close_display():
     """Win32 window calls hold no connection."""
 
 
-def start_capture(monitor_index, *, window=None, store_frame, capture_failed, capture_closed,
-                  stop_event=None, min_capture_interval=MIN_CAPTURE_INTERVAL):
+def start_capture(monitor_index, *, window=None, window_hwnd=None, store_frame, capture_failed,
+                  capture_closed, stop_event=None, min_capture_interval=MIN_CAPTURE_INTERVAL):
     from windows_capture import WindowsCapture, Frame, InternalCaptureControl
+    target = {"window_hwnd": window_hwnd} if window_hwnd is not None else {"monitor_index": monitor_index}
     try:
-        capture = WindowsCapture(cursor_capture=True, draw_border=False, monitor_index=monitor_index)
+        capture = WindowsCapture(cursor_capture=True, draw_border=False, **target)
     except Exception:
-        capture = WindowsCapture(cursor_capture=True, monitor_index=monitor_index)
+        capture = WindowsCapture(cursor_capture=True, **target)
 
     last_capture_monotonic = None
 
