@@ -32,8 +32,8 @@ LINUX = sys.platform.startswith("linux")
 if LINUX:
     import numpy as np
 
-    from lumine2_client.env import (kwin_capture, linux_capture, linux_desktop, linux_input,
-                                    linux_x11, stop_hotkey)
+    from lumine2_client.env import (kwin_capture, kwin_windows, linux_capture, linux_desktop,
+                                    linux_input, linux_x11, stop_hotkey)
     from lumine2_client.model.action_protocol import FORMAT_MAPPING
     try:
         from lumine2_client.env import game_env
@@ -716,6 +716,12 @@ class WindowNameFallbackTests(unittest.TestCase):
 class FocusIdentityTests(unittest.TestCase):
     """An empty compositor focus proxy must not be adopted as the game."""
 
+    def setUp(self):
+        # X11 alone: keep the desktop's own KWin (kwin_windows) out of these tests.
+        no_kwin = patch.object(kwin_windows, "tracker", return_value=None)
+        no_kwin.start()
+        self.addCleanup(no_kwin.stop)
+
     class Display:
         def __init__(self, window, pid=None, title="", classes=()):
             self.window, self.pid, self.title, self.classes = window, pid, title, classes
@@ -887,7 +893,9 @@ class X11Tests(unittest.TestCase):
         self.addCleanup(self.server.stop)
         for patcher in (patch.dict(os.environ, {"DISPLAY": self.server.name}),
                         patch.object(linux_desktop, "_display", None),
-                        patch.object(linux_desktop, "_display_retry_at", 0.0)):
+                        patch.object(linux_desktop, "_display_retry_at", 0.0),
+                        # A private X server: the desktop's own KWin must not answer.
+                        patch.object(kwin_windows, "tracker", return_value=None)):
             patcher.start()
             self.addCleanup(patcher.stop)
         os.environ.pop(linux_desktop.ALLOW_UNTRACKED_FOCUS, None)
