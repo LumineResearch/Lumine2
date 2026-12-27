@@ -589,6 +589,12 @@ KV cache precision, attention backends and architecture-specific kernel switches
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Keep embed_<wbr>tokens in zero-copy pinned host RAM (via cudaHostGetDevicePointer) to save ~2 GB VRAM; CUDA-graph compatible. <em>(advanced)</em></td>
     </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">AMPERE_<wbr>QUANT</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">w4a16</code> | <code style="white-space: normal; overflow-wrap: anywhere;">off</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Ampere (SM80/<wbr>SM86) quantization backend: auto (online INT8 on SM80/<wbr>SM86 or pre-quantized checkpoints, off elsewhere), int8 (online W8A16 prefill + W8A16 decode), w4a16 (INT8 + group-128 W4A16 MLP for 12 GB GPUs), or off. <em>(advanced)</em></td>
+    </tr>
   </tbody>
 </table>
 

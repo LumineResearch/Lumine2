@@ -606,6 +606,12 @@ def audit_weight_devices(weights_obj) -> list[str]:
                 and getattr(obj, "dev_ptr", None) is not None
             ):
                 return
+            if (
+                type(obj).__name__ == "PinnedInt8Embedding"
+                and getattr(obj, "q_dev_ptr", None) is not None
+                and getattr(obj, "s_dev_ptr", None) is not None
+            ):
+                return
             for k, v in vars(obj).items():
                 if k.startswith("_cuda_graph"):
                     continue

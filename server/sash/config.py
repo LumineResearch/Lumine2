@@ -203,6 +203,10 @@ SETTINGS: tuple[Setting, ...] = (
        "Keep embed_tokens in zero-copy pinned host RAM (via cudaHostGetDevicePointer) to save ~2 GB VRAM; CUDA-graph compatible.",
        "将 embed_tokens 驻留在零拷贝锁页主机内存中（通过 cudaHostGetDevicePointer），可节省约 2 GB 显存且兼容 CUDA Graph。",
        advanced=True),
+    _s("AMPERE_QUANT", "str", "auto", HARDWARE,
+       "Ampere (SM80/SM86) quantization backend: auto (online INT8 on SM80/SM86 or pre-quantized checkpoints, off elsewhere), int8 (online W8A16 prefill + W8A16 decode), w4a16 (INT8 + group-128 W4A16 MLP for 12 GB GPUs), or off.",
+       "Ampere（SM80/SM86）量化后端：auto（在 SM80/SM86 或预量化检查点上自动启用在线 INT8，其他架构关闭）、int8（在线 W8A16 预填充 + W8A16 解码）、w4a16（INT8 + 128 组 W4A16 MLP，适用于 12 GB 显存 GPU）或 off。",
+       advanced=True, choices=("auto", "int8", "w4a16", "off")),
     # ── tensor parallelism ───────────────────────────────────────────────────
     _s("TP_SIZE", "int", "1", PARALLEL, "1 or 2 GPUs.", "使用 1 张或 2 张 GPU。"),
     _s("TP2_ALLOW_ANY_PAIR", "bool", "0", PARALLEL,
