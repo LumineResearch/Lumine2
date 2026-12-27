@@ -247,8 +247,13 @@ class GeneralGameEnv(gym.Env):
             stop_event=self.stop_event)
 
     def _store_frame(self, frame, *, captured_monotonic=None):
-        captured_monotonic = time.monotonic() if captured_monotonic is None else captured_monotonic
+        now = time.monotonic()
         captured_at_unix = time.time()
+        if captured_monotonic is None:
+            captured_monotonic = now
+        else:
+            # A capture that reports when it read the screen: both clocks show that moment.
+            captured_at_unix -= now - captured_monotonic
         snapshot = frame.copy()
         with self.frame_lock:
             self.frame_buffer = snapshot
@@ -312,6 +317,9 @@ class GeneralGameEnv(gym.Env):
         """Return the newest healthy game frame and its capture timestamps."""
         self._check_stop()
         focus_changed = self.refocus_game_window() is True
+        # A capture that takes its frames at an interval (KWin) is asked for one
+        # now; without an answer the newest frame is used as before.
+        fresh_frame = getattr(self.capture_control, "fresh_frame", None)
         while True:
             focus_changed = (self._assert_game_focus() is True) or focus_changed
             after_frame_id = None
@@ -320,6 +328,8 @@ class GeneralGameEnv(gym.Env):
                 captured_after = time.monotonic()
                 with self.frame_lock:
                     after_frame_id = self.frame_num
+            if fresh_frame is not None:
+                fresh_frame()
             observation = self._read_observation(after_frame_id=after_frame_id,
                                                  captured_after=captured_after,
                                                  on_stale=self._execute_no_op_action)

@@ -66,7 +66,7 @@
   </tbody>
 </table>
 
-在 Linux 上，`CAPTURE_BACKEND` 用于选择画面捕获方式：`auto`（默认；KDE Plasma 上在 KWin 允许时使用 KWin，其他情况使用 portal 或 X11）、`kwin` 或 `portal`。`KDE_CAPTURE_FPS` 设置 KWin 捕获帧率（默认 8）。
+在 Linux 上，`CAPTURE_BACKEND` 用于选择画面捕获方式：`auto`（默认；KDE Plasma 上在 KWin 允许时使用 KWin，其他情况使用 portal 或 X11）、`kwin` 或 `portal`。`KDE_CAPTURE_FPS` 设置两次观测之间的 KWin 捕获帧率（默认 8）；每次观测时还会立即截取一帧，模型看到的画面不会滞后一个捕获间隔。
 
 设置 `POINTER_CONFINE=0` 可关闭在注入输入期间将鼠标指针尽力限制在所选游戏窗口内的保护（Windows 与 Linux 均支持）。
 
