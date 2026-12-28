@@ -1267,6 +1267,44 @@ class GameEnvTests(unittest.TestCase):
         self.assertEqual(self.inputs.log, [("key", "w", False), ("key", "w", True)])
         self.assertEqual(env.active_keys, {"w"})
 
+    def observing_env(self):
+        """An env after reset whose screen holds one frame (value 9) and does not repaint."""
+        env = game_env.GeneralGameEnv()
+        self.addCleanup(env.close)
+        self.desktop.store_frame(np.full((4, 6, 3), 9, dtype=np.uint8))
+        env.reset()
+        return env
+
+    def test_a_capture_that_takes_frames_on_request_is_asked_before_an_observation(self):
+        env = self.observing_env()
+        asked = []
+
+        def fresh_frame():
+            asked.append(env.frame_num)
+            self.desktop.store_frame(np.full((4, 6, 3), 200, dtype=np.uint8))  # the screen now
+            return True
+
+        self.desktop.fresh_frame = fresh_frame
+        frame, metadata = env.observe()
+        self.assertEqual(asked, [1])
+        self.assertEqual(int(frame[0, 0, 0]), 200)
+        self.assertEqual(metadata["observation_frame_id"], 2)
+
+    def test_an_unanswered_frame_request_leaves_the_newest_frame(self):
+        env = self.observing_env()
+        self.desktop.fresh_frame = lambda: False
+        frame, metadata = env.observe()
+        self.assertEqual(int(frame[0, 0, 0]), 9)
+        self.assertEqual(metadata["observation_frame_id"], 1)
+
+    def test_a_frame_dated_by_its_capture_shows_that_moment_on_both_clocks(self):
+        env = game_env.GeneralGameEnv()
+        self.addCleanup(env.close)
+        captured, wall_clock = time.monotonic() - 0.5, time.time() - 0.5
+        self.desktop.store_frame(np.full((4, 6, 3), 9, dtype=np.uint8), captured_monotonic=captured)
+        self.assertEqual(env.frame_captured_monotonic, captured)
+        self.assertAlmostEqual(env.frame_captured_at_unix, wall_clock, delta=0.1)
+
     def test_a_closed_game_window_stops_input(self):
         env = self.make_env()
         env.reset()
@@ -1474,12 +1512,30 @@ class KWinFrameTests(unittest.TestCase):
         self.assertEqual(kwin_capture._bgr_channels(16, "big"), slice(2, None, -1))
         argb = np.array([255, 90, 50, 10], dtype=np.uint8)  # A R G B, as big-endian stores it
         self.assertEqual(argb[kwin_capture._bgr_channels(5, "big")].tolist(), [10, 50, 90])
+        with patch.object(kwin_capture, "_bgr_channels", lambda image_format: slice(3, 0, -1)):
+            frame = self.reply(5, argb.tolist(), width=1, height=1, stride=4)
+        self.assertEqual(frame.tolist(), [[[10, 50, 90]]])
 
     def test_row_padding_is_dropped(self):
         pixels = [10, 50, 90, 255, 0, 0, 0, 0,   # one pixel, then 4 bytes of padding
                   20, 60, 100, 255, 0, 0, 0, 0]
         frame = self.reply(5, pixels, width=1, stride=8)
         self.assertEqual(frame.tolist(), [[[10, 50, 90]], [[20, 60, 100]]])
+
+    def test_any_size_and_row_padding_gives_the_same_contiguous_frame(self):
+        # Odd sizes, a stride wider than the row and bytes after the last row.
+        rng = np.random.default_rng(7)
+        for width, height, padding in ((1, 1, 0), (53, 37, 3), (640, 360, 0), (641, 359, 16)):
+            bgr = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+            for image_format in (4, 5, 6, 16, 17, 18):
+                with self.subTest(size=(width, height), padding=padding, image_format=image_format):
+                    raw = rng.integers(0, 256, (height, width + padding, 4), dtype=np.uint8)
+                    raw[:, :width, :3] = bgr if image_format < 16 else bgr[:, :, ::-1]
+                    frame = self.reply(image_format, raw.tobytes() + b"\x99" * 5, width=width,
+                                       height=height, stride=(width + padding) * 4)
+                    self.assertEqual((frame.shape, frame.dtype), ((height, width, 3), np.uint8))
+                    self.assertTrue(np.array_equal(frame, bgr))
+                    self.assertTrue(frame.flags.c_contiguous)
 
     def test_an_unsupported_pixel_format_is_rejected(self):
         # 22 is A2RGB30_Premultiplied: 32 bits per pixel, but 10-bit channels.
@@ -1556,7 +1612,7 @@ class KWinCaptureTests(unittest.TestCase):
         frames, failed, closed = [], [], []
         stop = threading.Event()
         control = kwin_capture.KWinCapture(
-            11, store_frame=frames.append, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: frames.append(frame), capture_failed=failed.append,
             capture_closed=lambda: closed.append(True), stop_event=stop)
         with patch.object(kwin_capture, "open_dbus_connection",
                           return_value=self.Connection()), \
@@ -1575,7 +1631,7 @@ class KWinCaptureTests(unittest.TestCase):
     def test_a_window_replaced_during_the_monitor_lookup_gets_its_own_monitor(self):
         frames, failed, captured, looked_up = [], [], [], []
         control = kwin_capture.KWinCapture(
-            11, store_frame=frames.append, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: frames.append(frame), capture_failed=failed.append,
             capture_closed=lambda: None, stop_event=threading.Event())
 
         def screen_for_window(window):
@@ -1621,7 +1677,7 @@ class KWinCaptureTests(unittest.TestCase):
             return np.zeros((1, 1, 3), dtype=np.uint8)
 
         control = kwin_capture.KWinCapture(
-            11, store_frame=lambda frame: None, capture_failed=failed.append,
+            11, store_frame=lambda frame, **when: None, capture_failed=failed.append,
             capture_closed=lambda: None, stop_event=threading.Event())
         with patch.object(kwin_capture, "open_dbus_connection",
                           return_value=self.Connection()), \
@@ -1656,6 +1712,110 @@ class KWinCaptureTests(unittest.TestCase):
                                                      frames_wanted=1)
         self.assertEqual(captured, [])
         self.assertEqual([str(exc) for exc in failed], ["no monitor"])
+
+    def running(self, capture_screen, *, fps):
+        """Capture window 11 on DP-4; returns the control, the capture time of each stored
+        frame and the failures."""
+        stored, failed = [], []
+        control = kwin_capture.KWinCapture(
+            11, store_frame=lambda frame, captured_monotonic=None: stored.append(captured_monotonic),
+            capture_failed=failed.append, capture_closed=lambda: None, stop_event=threading.Event())
+        for patcher in (patch.object(kwin_capture, "open_dbus_connection", return_value=self.Connection()),
+                        patch.object(kwin_capture, "screen_for_window", return_value="DP-4"),
+                        patch.object(kwin_capture, "_capture_screen", capture_screen),
+                        patch.dict(os.environ, {"KDE_CAPTURE_FPS": str(fps)})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        control.start()
+        self.addCleanup(control.stop)
+        return control, stored, failed
+
+    @staticmethod
+    def wait_until(condition, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return condition()
+
+    @staticmethod
+    def frame():
+        return np.zeros((1, 1, 3), dtype=np.uint8)
+
+    def test_a_frame_is_dated_from_the_start_of_its_capture(self):
+        # The screen is read when KWin is asked, not when the pixels have arrived.
+        began = []
+
+        def capture_screen(connection, screen):
+            began.append(time.monotonic())
+            time.sleep(0.05)
+            return self.frame()
+
+        _, stored, failed = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: stored))
+        self.assertEqual(failed, [])
+        self.assertIsNotNone(stored[0])
+        self.assertLessEqual(stored[0], began[0])
+
+    def test_a_requested_frame_does_not_wait_for_the_interval(self):
+        control, stored, _ = self.running(lambda connection, screen: self.frame(), fps=1)
+        self.assertTrue(self.wait_until(lambda: stored))
+        asked = time.monotonic()
+        self.assertTrue(control.fresh_frame())  # gives up long before the next second
+        self.assertGreaterEqual(stored[-1], asked)
+
+    def test_a_capture_begun_before_the_request_does_not_answer_it(self):
+        under_way, finish, begun, asked, answered = threading.Event(), threading.Event(), [], [], []
+        self.addCleanup(finish.set)
+
+        def capture_screen(connection, screen):
+            begun.append(time.monotonic())
+            if len(begun) == 2:
+                under_way.set()
+                finish.wait(5)
+            return self.frame()
+
+        control, stored, _ = self.running(capture_screen, fps=15)
+        self.assertTrue(under_way.wait(5))
+
+        def ask():
+            asked.append(time.monotonic())
+            answered.append((control.fresh_frame(timeout=5), stored[-1]))
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        time.sleep(0.05)  # the request is waiting while the second screenshot is still taken
+        finish.set()
+        thread.join(5)
+        (arrived, captured), = answered
+        self.assertTrue(arrived)
+        self.assertGreaterEqual(captured, asked[0])
+        self.assertGreater(captured, begun[1])
+
+    def test_a_request_gives_up_when_no_frame_arrives(self):
+        hung, taken = threading.Event(), []
+        self.addCleanup(hung.set)
+
+        def capture_screen(connection, screen):
+            taken.append(screen)
+            if len(taken) > 1:
+                hung.wait(5)  # after the first frame KWin stops answering
+            return self.frame()
+
+        control, stored, _ = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: stored))
+        started = time.monotonic()
+        self.assertFalse(control.fresh_frame(timeout=0.05))
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_request_returns_at_once_after_the_capture_has_ended(self):
+        def capture_screen(connection, screen):
+            raise RuntimeError("KWin is gone")
+
+        control, _, failed = self.running(capture_screen, fps=15)
+        self.assertTrue(self.wait_until(lambda: failed))
+        started = time.monotonic()
+        self.assertFalse(control.fresh_frame(timeout=5))
+        self.assertLess(time.monotonic() - started, 1)
 
 
 @unittest.skipUnless(LINUX, "Linux backend")

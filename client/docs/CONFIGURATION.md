@@ -66,7 +66,7 @@ When `MODEL_API_KEY` is set, the client sends a bearer credential on health, res
   </tbody>
 </table>
 
-On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma where KWin allows it, otherwise the portal or X11), `kwin`, or `portal`. `KDE_CAPTURE_FPS` sets the KWin capture rate (default 8).
+On Linux, `CAPTURE_BACKEND` selects screen capture: `auto` (default; KWin on KDE Plasma where KWin allows it, otherwise the portal or X11), `kwin`, or `portal`. `KDE_CAPTURE_FPS` sets the KWin capture rate between observations (default 8); each observation also takes a frame of its own, so the model does not get one that is up to an interval old.
 
 `POINTER_CONFINE=0` disables best-effort cursor confinement to the selected game window during injected input (supported on Windows and Linux).
 
