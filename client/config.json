@@ -31,6 +31,40 @@
       "instruction": "Progress through the main storyline",
       "handoff_release_keys": ["W", "A", "S", "D"],
       "process_name": "Spider-Man2.exe"
+    },
+    "minecraft_en": {
+      "instruction": "Gather wood logs from trees, craft planks and a crafting table, make a wooden pickaxe, and mine stone",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "javaw.exe"
+    },
+    "half_life_2_en": {
+      "instruction": "Progress through the Half-Life 2 campaign, fight enemies, solve puzzles, and follow the path forward",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "hl2.exe"
+    },
+    "portal_1_en": {
+      "instruction": "Solve the test chamber puzzles using portals and reach the exit elevator",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "hl2.exe"
+    },
+    "garrys_mod_en": {
+      "instruction": "Use the Spawnmenu (Q), Physics Gun, and Tool Gun to build fun and creative random contraptions in Sandbox",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "gmod.exe"
+    },
+    "halo_2_mcc_en": {
+      "instruction": "Fight through the Halo 2 campaign mission, defeat Covenant enemies, and advance to the objective",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "MCC-Win64-Shipping.exe"
+    },
+    "skyrim_en": {
+      "instruction": "Follow the active quest marker on the compass, explore Skyrim, fight enemies, and progress the storyline",
+      "handoff_release_keys": ["W", "A", "S", "D"],
+      "process_name": "SkyrimSE.exe"
+    },
+    "general_pc_game_en": {
+      "instruction": "Play the game and progress through the current objective",
+      "handoff_release_keys": ["W", "A", "S", "D"]
     }
   }
 }
