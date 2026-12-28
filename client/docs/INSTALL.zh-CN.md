@@ -200,7 +200,7 @@ sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trig
 ### 兼容性说明
 
 - **KDE Plasma：** 直接使用 KWin 捕获，不弹出 portal 对话框；已在 Plasma 6 上测试。若 KWin 不向客户端提供画面，客户端会给出提示并改用 portal；设置 `CAPTURE_BACKEND=portal` 可始终使用 portal。该接口不会请求确认，请仅在可信桌面上使用。
-- **GNOME（Ubuntu 22.04/24.04）：** 使用 portal；需要 `gstreamer1.0-pipewire` 和 `xdg-desktop-portal-gnome`。焦点只能通过 XWayland 跟踪，原生 Wayland 游戏无法跟踪。Mutter 可能忽略 `XWarpPointer`；若出现指针限制警告，请设置 `POINTER_CONFINE=0` 或关闭屏幕边缘热角。
+- **GNOME（Ubuntu 22.04/24.04）：** 使用 portal；需要 `gstreamer1.0-pipewire` 和 `xdg-desktop-portal-gnome`。焦点只能通过 XWayland 跟踪，原生 Wayland 游戏无法跟踪。Mutter 可能忽略 `XWarpPointer`，因此在 Wayland 上改由第二个虚拟设备（`Lumine2 virtual pointer`）放置指针；若仍出现指针限制警告，请设置 `POINTER_CONFINE=0` 或关闭屏幕边缘热角。
 - **Fedora / Bazzite：** 安装 `pipewire-gstreamer`（不可变系统使用 `rpm-ostree`）。Flatpak Steam 的游戏在独立进程命名空间中，请使用手动焦点而不是 `process_name`。
 - **X11：** 使用 `ximagesrc` 捕获；`--monitor-index` 选择显示器。
 - **NixOS：** 默认不支持；`ctypes` 需要 X11/GStreamer 库在加载器路径中，请自行使用 wrapper。
@@ -230,7 +230,7 @@ export MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
 |---|---|
 | 画面捕获 | **KDE Plasma：** 通过 `org.kde.KWin.ScreenShot2` 捕获所选游戏窗口所在的显示器（窗口移到其他显示器时随之切换），不弹出屏幕共享对话框，`--monitor-index` 不起作用。若 KWin 拒绝，则与其他 Wayland 桌面一样使用 portal。设置 `CAPTURE_BACKEND=portal` 可强制使用 portal。该截图接口不需要确认，请仅在可信桌面上使用。**其他 Wayland 桌面：** 倒计时开始前，桌面会询问要共享哪块显示器，请选择显示游戏的那一块。该选择会记录在 `~/.local/state/lumine2-client/` 中，`--monitor-index` 不起作用。之后要更换显示器，请先删除 `~/.local/state/lumine2-client/screencast-restore-token`。捕获会包含该显示器上的所有窗口，因此请把客户端终端和其他窗口放在其他显示器上或将其最小化。**X11：** 直接捕获 X 服务器的画面，`--monitor-index` 用于选择显示器，主显示器排在第一位。 |
 | 窗口焦点 | 可以跟踪 X11 和 XWayland 窗口的焦点，Proton/Wine 游戏默认属于此类。原生 Wayland 窗口（包括嵌套的 gamescope）无法跟踪：此时客户端会拒绝启动，因为输入会持续发送给当前位于最前面的任意窗口。设置 `LUMINE_ALLOW_UNTRACKED_FOCUS=1` 可在有人值守的情况下继续运行。 |
-| 指针 | Linux 通过 X11 复位指针（同时避免触发 KDE 屏幕边缘热角；Mutter 等 Wayland 合成器可能忽略 `XWarpPointer`）；Windows 则将指针限制在可见客户区内，并在注入相对移动期间临时应用 `ClipCursor`。两端均可通过 `POINTER_CONFINE=0` 禁用。 |
+| 指针 | Linux 会把虚拟指针限制在所选游戏窗口内，同时避免触发 KDE 屏幕边缘热角（工作区概览）或点击到另一个显示器。在 X11 上直接移动指针；在 Wayland 上由第二个虚拟设备（绝对定位指针）放置指针：指针停在桌面或 Wayland 窗口上时（例如启动运行的终端或启动器），XWayland 无法移动它。Windows 则将指针限制在可见客户区内，并在注入相对移动期间临时应用 `ClipCursor`。两端均可通过 `POINTER_CONFINE=0` 禁用。 |
 | 停止 | 在客户端终端按 **Ctrl+C** 始终有效。**Ctrl+F12** 在 X11/XWayland 窗口（例如游戏）拥有焦点时有效；如果你的用户有权读取键盘设备（`input` 用户组），它在所有窗口中都有效。启动时会打印当前属于哪种情况。 |
 | 推荐设置 | 与 Windows 相同，使用 1080p 和 100% 显示缩放。这里不是关闭“增强指针精度”，而是把指针加速配置设为**平坦（flat）**并保持默认速度。客户端运行期间，虚拟鼠标会以 `Lumine2 virtual input` 的名称出现在桌面的鼠标设置中。 |
 
