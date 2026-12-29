@@ -239,6 +239,14 @@ Capture covers an entire display, not a single window. With multiple displays, u
 
 <a id="modes"></a>
 
+### Windows inference HUD
+
+From `client`, run `python -m pip install -e ".[hud]"`, then add `--hud` to the client command (off by default).
+The HUD shows inference latency, the latest thought and actions. Drag the header to move it,
+click × to hide it, or press `Ctrl+F10` to hide or restore it.
+Enabling the HUD installs a global mouse hook for dragging and clicking.
+If Windows cannot enable capture exclusion, the HUD stays off.
+
 ## D. Operating Modes
 
 The server's `/health` response selects the mode through its `reasoning` field, controlled by `--reasoning` / `--no-reasoning`. No client-side mode flag is needed.

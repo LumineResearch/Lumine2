@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Real-time evaluation of game-playing models on Windows and Linux PC games."
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_HUD.md"]
 requires-python = ">=3.10"
 dependencies = [
     "gymnasium>=1.0",
@@ -29,7 +29,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-hud = ["Pillow>=10; sys_platform == 'win32'"]
+hud = ["Pillow>=10.1; sys_platform == 'win32'"]
 
 [project.scripts]
 lumine2-client = "lumine2_client.run:main"

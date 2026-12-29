@@ -1,9 +1,13 @@
 # From Uiverse.io by SteveBloX - https://uiverse.io/SteveBloX/dangerous-warthog-85
 # MIT License, Copyright (c) SteveBloX (SteveBloX)
-"""Optional Windows status overlay, excluded from Windows Graphics Capture."""
+"""Optional Windows status overlay, excluded from Windows Graphics Capture.
+
+Adapted the card's translucent background, blur, rounded border, shadow
+and press transform/easing. See client/THIRD_PARTY_HUD.md for the license.
+"""
 
 import ctypes
-import queue
+import os
 import threading
 import time
 from ctypes import wintypes
@@ -39,9 +43,11 @@ def fit_action(text, font, limit):
 
 
 class StatusHUD:
-    def __init__(self):
-        self.updates = queue.SimpleQueue()
-        self.game = None
+    def __init__(self, game):
+        self.game = game
+        self._lock = threading.Lock()
+        self._pending = None
+        self._wake = threading.Event()
         self.header = None
         self.drag = None
         self.hide_pressed = False
@@ -67,8 +73,7 @@ class StatusHUD:
             return True
         if message == WM_MOUSEMOVE and self.drag:
             self.position = (x + self.drag[0], y + self.drag[1])
-            if self.updates.empty():
-                self.updates.put(None)
+            self._wake.set()
         if message != WM_LBUTTONDOWN or not header:
             return False
         left, top, right, bottom, button = header
@@ -81,11 +86,32 @@ class StatusHUD:
         return True
 
     def submit(self, row):
-        self.updates.put({key: row.get(key) for key in (
-            "inference_latency_ms", "thought", "action_string", "error")})
+        with self._lock:
+            if self.stop.is_set():
+                return
+            update = {key: row.get(key) for key in (
+                "inference_latency_ms", "thought", "action_string", "error")}
+            # An action-only response must not erase a thought waiting to be drawn.
+            if self._pending and not update["thought"]:
+                update["thought"] = self._pending["thought"]
+            self._pending = update
+            self._wake.set()
+
+    def _take_update(self):
+        self._wake.wait(.016)
+        with self._lock:
+            self._wake.clear()
+            update, self._pending = self._pending, None
+            return update
+
+    def _stop(self):
+        with self._lock:
+            self.stop.set()
+            self._pending = None
+            self._wake.set()
 
     def close(self):
-        self.stop.set()
+        self._stop()
         self.thread.join(timeout=2)
 
     def _run(self):
@@ -95,6 +121,7 @@ class StatusHUD:
             self.error = exc
             print(f"悬浮状态栏未启用：{exc}", flush=True)
         finally:
+            self._stop()
             self.ready.set()
 
     def _window(self):
@@ -108,10 +135,10 @@ class StatusHUD:
         user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
         user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-        foreground = win32gui.GetForegroundWindow()
+        game_hwnd = self.game.game_hwnd or win32gui.GetForegroundWindow()
         user32.GetDpiForWindow.argtypes = [wintypes.HWND]
-        dpi = user32.GetDpiForWindow(foreground) or user32.GetDpiForSystem()
-        monitor = win32api.MonitorFromWindow(foreground, win32con.MONITOR_DEFAULTTOPRIMARY)
+        dpi = user32.GetDpiForWindow(game_hwnd) or user32.GetDpiForSystem()
+        monitor = win32api.MonitorFromWindow(game_hwnd, win32con.MONITOR_DEFAULTTOPRIMARY)
         left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
         scale = max(dpi / 96, (right - left) / 1920)
 
@@ -120,12 +147,20 @@ class StatusHUD:
 
 
         from PIL import Image, ImageDraw, ImageFilter, ImageFont
-        import os
 
-        fonts = os.path.join(os.environ["WINDIR"], "Fonts")
-        title = ImageFont.truetype(os.path.join(fonts, "seguisb.ttf"), px(22))
-        keys = ImageFont.truetype(os.path.join(fonts, "msyh.ttc"), px(19))
-        body = ImageFont.truetype(os.path.join(fonts, "msyh.ttc"), px(20))
+        def load_font(size, *names):
+            for name in names:
+                try:
+                    return ImageFont.truetype(os.path.join(os.environ["WINDIR"], "Fonts", name), px(size))
+                except OSError:
+                    continue
+            return ImageFont.load_default(size=px(size))
+
+        fallback = ("segoeui.ttf", "arial.ttf")
+        text_fonts = ("msyh.ttc", "simsun.ttc", "msjh.ttc", "YuGothM.ttc", "malgun.ttf", *fallback)
+        title = load_font(22, "seguisb.ttf", *fallback)
+        keys = load_font(19, *text_fonts)
+        body = load_font(20, *text_fonts)
         padding = px(80)
         margin = px(24)
         width = height = 0
@@ -248,10 +283,7 @@ class StatusHUD:
             card = None
             while not self.stop.is_set():
                 win32gui.PumpWaitingMessages()
-                try:
-                    update = self.updates.get(timeout=.016)
-                except queue.Empty:
-                    update = None
+                update = self._take_update()
                 changed = update is not None or card is None
                 if update is not None:
                     state.update(update)

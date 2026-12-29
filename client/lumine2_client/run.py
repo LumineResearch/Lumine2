@@ -118,10 +118,6 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     action_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="general-game-action")
     logger = StepLogger(fout)
     hud = None
-    if getattr(args, "hud", False):
-        from lumine2_client.hud import StatusHUD
-        hud = StatusHUD()
-        hud.game = game
     pending = executing = queued = None
     active_record = None
     active_timing = {}
@@ -200,7 +196,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
         model_client.reset()
         game.reset()
         guard = UserMouseGuard(pause_seconds=user_mouse_pause_secs)
-        if hud:
+        if getattr(args, "hud", False):
+            from lumine2_client.hud import StatusHUD
+
+            hud = StatusHUD(game)
             guard.mouse_handler = hud.on_mouse
         with guard as mouse_guard:
             mouse_paused = False
