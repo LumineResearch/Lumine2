@@ -16,6 +16,7 @@ import time
 WH_MOUSE_LL = 14
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
 WM_MBUTTONDOWN = 0x0207
 WM_MOUSEWHEEL = 0x020A
@@ -37,7 +38,8 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
 
 
 class UserMouseGuard:
-    def __init__(self, pause_seconds: float = 0.75) -> None:
+    def __init__(self, pause_seconds: float = 0.75, *, mouse_handler=None) -> None:
+        self.mouse_handler = mouse_handler
         self.pause_seconds = max(0.0, float(pause_seconds))
         self._pause_until = 0.0
         self._lock = threading.Lock()
@@ -70,7 +72,7 @@ class UserMouseGuard:
                 self._pause_until = deadline
 
     def __enter__(self) -> "UserMouseGuard":
-        if self.pause_seconds <= 0 or sys.platform != "win32":
+        if (self.pause_seconds <= 0 and self.mouse_handler is None) or sys.platform != "win32":
             return self
 
         user32 = ctypes.WinDLL("user32")
@@ -92,10 +94,13 @@ class UserMouseGuard:
         kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
         def _callback(nCode: int, wParam: int, lParam: int) -> int:
-            if nCode >= 0 and wParam in _TRACKED_MSGS and lParam:
+            if nCode >= 0 and (wParam in _TRACKED_MSGS or wParam == WM_LBUTTONUP) and lParam:
                 info = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 if (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) == 0:
-                    self.trigger()
+                    if wParam in _TRACKED_MSGS:
+                        self.trigger()
+                    if self.mouse_handler and self.mouse_handler(wParam, info.pt.x, info.pt.y):
+                        return 1
             return user32.CallNextHookEx(self._hook, nCode, wParam, lParam)
 
         self._hook_proc = HOOKPROC(_callback)
