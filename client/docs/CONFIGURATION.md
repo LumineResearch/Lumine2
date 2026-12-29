@@ -76,7 +76,7 @@ The service configures temperature and top-p. It must expose the selected chat e
 
 ## B. Game Settings
 
-The configuration file is required. It defaults to `config.json` in `client/`; use `--config` to select another path. Defaults for these configuration fields live in that file rather than being built into the code.
+The configuration file is required. Source and editable installs use the checkout’s [`client/config.json`](../config.json), even when you run the client from another directory. For a standalone wheel, put `config.json` in the current working directory. Use `--config` to select a different file in either case. This file supplies the defaults for the fields below.
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <thead><tr>
@@ -225,7 +225,7 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--config</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">Configuration file path</td>
-      <td valign="top" style="overflow-wrap: anywhere;"><code>client/<wbr>config.json</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>client/<wbr>config.json</code> for source and editable installs, <code>./config.json</code> for a standalone wheel</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--stop-on-stdin-close</code></td>

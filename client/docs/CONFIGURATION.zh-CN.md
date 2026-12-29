@@ -76,7 +76,7 @@
 
 ## B. 游戏配置
 
-启动时必须读取到配置文件：默认是 `client/` 目录的 `config.json`，也可以用 `--config` 指定其他路径。所有默认值都只写在配置文件里，代码中没有内置默认值。
+启动时必须读取到配置文件。源码和可编辑安装默认读取仓库中的 [`client/config.json`](../config.json)，切换工作目录不会改变该路径。单独安装 wheel 时，请将 `config.json` 放在当前工作目录中。两种情况下都可以用 `--config` 指定其他路径。下列字段的默认值均来自该文件。
 
 <table width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <thead><tr>
@@ -225,7 +225,7 @@
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--config</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">配置文件路径</td>
-      <td valign="top" style="overflow-wrap: anywhere;"><code>client/<wbr></code> 目录的 <code>config.json</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">源码和可编辑安装使用 <code>client/<wbr>config.json</code>，单独安装 wheel 时使用 <code>./config.json</code></td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--stop-on-stdin-close</code></td>
